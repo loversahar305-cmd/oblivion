@@ -1,3 +1,6 @@
+import java.net.HttpURLConnection
+import java.net.URI
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -495,8 +498,8 @@ val fetchSingBoxCore by tasks.registering {
             var lastError: Exception? = null
             for (attempt in 1..3) {
                 try {
-                    val connection = java.net.URI(url).toURL()
-                        .openConnection() as java.net.HttpURLConnection
+                    val connection = URI(url).toURL()
+                        .openConnection() as HttpURLConnection
                     connection.instanceFollowRedirects = true
                     connection.connectTimeout = 30_000
                     connection.readTimeout = 120_000
@@ -520,7 +523,7 @@ val fetchSingBoxCore by tasks.registering {
                 )
             }
 
-            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            val digest = MessageDigest.getInstance("SHA-256")
             archive.inputStream().use { input ->
                 val buffer = ByteArray(64 * 1024)
                 while (true) {
