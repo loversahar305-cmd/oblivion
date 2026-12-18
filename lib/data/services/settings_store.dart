@@ -136,6 +136,7 @@ class SettingsStore {
   static const _kV2rayLinks = 'v2ray.links';
   static const _kV2raySelected = 'v2ray.selected';
   static const _kV2raySniOverride = 'v2ray.sniOverride';
+  static const _kV2rayFingerprint = 'v2ray.fingerprintOverride';
 
   Map<String, Object>? _stored;
 
@@ -467,5 +468,13 @@ class SettingsStore {
 
   Future<void> writeV2raySniOverride(String sni) async {
     await _prefs.setString(_kV2raySniOverride, sni);
+  }
+
+  /// Forced uTLS fingerprint for V2Ray configs; empty keeps the config's.
+  String readV2rayFingerprintOverride() =>
+      _prefs.getString(_kV2rayFingerprint) ?? '';
+
+  Future<void> writeV2rayFingerprintOverride(String fingerprint) async {
+    await _prefs.setString(_kV2rayFingerprint, fingerprint);
   }
 }

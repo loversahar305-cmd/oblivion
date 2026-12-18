@@ -1,8 +1,12 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../data/models/sni_scan.dart';
+import '../../data/models/tunnel_settings.dart';
 import '../../data/models/v2ray_config.dart';
 import '../providers/tunnel_providers.dart';
 import '../providers/v2ray_providers.dart';
@@ -98,6 +102,34 @@ class V2rayScreen extends ConsumerWidget {
       );
     }
 
+    Future<void> pickFingerprint() {
+      return showChoiceSheet<String>(
+        context: context,
+        title: t('فینگرپرینت TLS (uTLS)', 'TLS fingerprint (uTLS)'),
+        message: t(
+          'اثر انگشت TLS کانفیگ‌های V2Ray رو عوض می‌کنه تا شبیه مرورگر '
+              'واقعی دیده بشه. وقتی هسته sing-box وصل بشه اعمال می‌شه.',
+          'Changes the TLS fingerprint of V2Ray configs so they look '
+              'like a real browser. Applies once the sing-box core connects.',
+        ),
+        selected: state.fingerprintOverride,
+        reportReselect: true,
+        options: <PickerOption<String>>[
+          PickerOption(
+            value: '',
+            title: t('پیش‌فرض کانفیگ', 'Config default'),
+            subtitle: t(
+              'هر کانفیگ فینگرپرینت خودش رو نگه می‌داره',
+              'Each config keeps its own fingerprint',
+            ),
+          ),
+          for (final fp in utlsFingerprintOptions)
+            PickerOption(value: fp, title: fp),
+        ],
+        onSelected: (value) => controller.setFingerprintOverride(value),
+      );
+    }
+
     return CupertinoPageScaffold(
       backgroundColor: palette.canvas,
       child: SafeArea(
@@ -109,49 +141,49 @@ class V2rayScreen extends ConsumerWidget {
               padding: const EdgeInsets.only(bottom: 32),
               children: <Widget>[
                 ScreenHeader(title: t('کانفیگ V2Ray و SNI', 'V2Ray & SNI')),
+                const _ManualSection(),
                 SettingsGroup(
-                  header: t('کانفیگ‌ها', 'Configs'),
+                  header: t('فرگمنت و فینگرپرینت', 'Fragment & fingerprint'),
                   children: <Widget>[
                     SettingsRow(
-                      title: t('افزودن کانفیگ', 'Import config'),
+                      title: t('فرگمنت', 'Fragment'),
                       subtitle: t(
-                        'vmess / vless / trojan یا اشتراک base64',
-                        'vmess / vless / trojan or a base64 subscription',
+                        'هندشیک TLS رو تکه‌تکه می‌فرسته تا فیلترینگ SNI '
+                            'رو رد کنه (هسته Aether، --fragment). بعد از قطع '
+                            'و وصل مجدد اعمال می‌شود.',
+                        'Splits the TLS handshake to slip past SNI '
+                            'filtering (Aether core, --fragment). Applies '
+                            'after reconnecting.',
                       ),
-                      onTap: importConfigs,
+                      value: tunnel.fragment
+                          ? '${tunnel.fragmentSize} · ${tunnel.fragmentDelay}ms'
+                          : null,
+                      trailing: AppSwitch(
+                        value: tunnel.fragment,
+                        onChanged: (v) => tunnelController.update(
+                          (s) => s.copyWith(fragment: v),
+                        ),
+                      ),
                     ),
-                    for (var i = 0; i < state.configs.length; i++)
-                      SettingsRow(
-                        title: state.configs[i].name,
-                        subtitle:
-                            '${state.configs[i].protocol.name} · '
-                            '${state.configs[i].server}:${state.configs[i].port}'
-                            '${state.configs[i].security == 'none' ? '' : ' · ${state.configs[i].security}'}',
-                        value: i == state.selectedIndex
-                            ? t('انتخاب‌شده', 'Selected')
-                            : null,
-                        trailing: CupertinoButton(
-                          padding: EdgeInsets.zero,
-                          minimumSize: const Size(36, 36),
-                          onPressed: () => controller.remove(i),
-                          child: Icon(
-                            CupertinoIcons.trash,
-                            size: 18,
-                            color: palette.danger,
-                          ),
-                        ),
-                        onTap: () => controller.select(i),
+                    SettingsRow(
+                      title: t(
+                        'فینگرپرینت TLS کانفیگ V2Ray',
+                        'V2Ray TLS fingerprint (uTLS)',
                       ),
-                    if (state.configs.isEmpty)
-                      SettingsRow(
-                        title: t('کانفیگی نیست', 'No configs yet'),
-                        subtitle: t(
-                          'اول یه لینک کانفیگ اضافه کن',
-                          'Import a config link first',
-                        ),
+                      subtitle: t(
+                        'chrome / firefox / safari و…؛ با اتصال هسته '
+                            'sing-box روی کانفیگ اعمال می‌شود',
+                        'chrome / firefox / safari…; applied to configs '
+                            'once the sing-box core connects',
                       ),
+                      value: state.fingerprintOverride.isEmpty
+                          ? t('پیش‌فرض کانفیگ', 'Config default')
+                          : state.fingerprintOverride,
+                      onTap: pickFingerprint,
+                    ),
                   ],
                 ),
+                _ConfigsSection(onImport: importConfigs),
                 SettingsGroup(
                   header: t('SNI اسپوفینگ', 'SNI spoofing'),
                   children: <Widget>[
@@ -199,6 +231,668 @@ class V2rayScreen extends ConsumerWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Saved configs with a TCP ping test per config.
+///
+/// Pinging opens a plain TCP socket to the config's host:port (resolving
+/// the host first when it is a domain) and reports the connect time.
+/// Results live only in this screen's memory, keyed by the raw link, so
+/// they survive reordering but are gone when the screen closes.
+class _ConfigsSection extends ConsumerStatefulWidget {
+  const _ConfigsSection({required this.onImport});
+
+  final VoidCallback onImport;
+
+  @override
+  ConsumerState<_ConfigsSection> createState() => _ConfigsSectionState();
+}
+
+class _ConfigsSectionState extends ConsumerState<_ConfigsSection> {
+  static const _timeout = Duration(seconds: 5);
+
+  /// rawLink -> connect time in ms; a null value means the test failed.
+  final Map<String, int?> _pingMs = <String, int?>{};
+
+  /// rawLink -> short failure reason, for failed tests only.
+  final Map<String, String> _pingError = <String, String>{};
+  final Set<String> _testing = <String>{};
+  bool _fastestFirst = false;
+
+  bool get _fa => Localizations.localeOf(context).languageCode == 'fa';
+
+  String _t(String faText, String enText) => _fa ? faText : enText;
+
+  Future<void> _ping(V2rayConfig config) async {
+    final key = config.rawLink;
+    if (_testing.contains(key)) return;
+    setState(() {
+      _testing.add(key);
+      _pingMs.remove(key);
+      _pingError.remove(key);
+    });
+
+    int? ms;
+    String? error;
+    final stopwatch = Stopwatch()..start();
+    try {
+      var host = config.server.trim();
+      if (host.startsWith('[') && host.endsWith(']')) {
+        host = host.substring(1, host.length - 1);
+      }
+      final parsed = InternetAddress.tryParse(host);
+      final addresses = parsed != null
+          ? <InternetAddress>[parsed]
+          : await InternetAddress.lookup(host).timeout(_timeout);
+      if (addresses.isEmpty) {
+        error = _t('دامنه حل نشد', 'DNS failed');
+      }
+      // A domain may resolve to several addresses (e.g. IPv6 first);
+      // try each until one connects.
+      for (final address in addresses) {
+        final remaining = _timeout - stopwatch.elapsed;
+        if (remaining <= Duration.zero) {
+          error = _t('تایم‌اوت', 'Timed out');
+          break;
+        }
+        try {
+          final socket = await Socket.connect(
+            address,
+            config.port,
+            timeout: remaining,
+          );
+          stopwatch.stop();
+          ms = stopwatch.elapsedMilliseconds;
+          socket.destroy();
+          error = null;
+          break;
+        } on TimeoutException {
+          error = _t('تایم‌اوت', 'Timed out');
+        } on SocketException {
+          error = _t('اتصال نشد', 'Cannot connect');
+        }
+      }
+    } on TimeoutException {
+      error = _t('تایم‌اوت', 'Timed out');
+    } on SocketException {
+      error = _t('اتصال نشد', 'Cannot connect');
+    } catch (_) {
+      error = _t('خطا', 'Error');
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _testing.remove(key);
+      _pingMs[key] = ms;
+      if (error != null) _pingError[key] = error;
+    });
+  }
+
+  Future<void> _pingAll(List<V2rayConfig> configs) async {
+    await Future.wait(<Future<void>>[
+      for (final config in configs) _ping(config),
+    ]);
+  }
+
+  /// Display order: original, or fastest first with failures last
+  /// (untested configs sit between the two) when sorting is on.
+  List<int> _order(List<V2rayConfig> configs) {
+    final order = List<int>.generate(configs.length, (i) => i);
+    if (!_fastestFirst) return order;
+    int rank(int i) {
+      final key = configs[i].rawLink;
+      if (!_pingMs.containsKey(key)) return 1;
+      return _pingMs[key] == null ? 2 : 0;
+    }
+
+    order.sort((a, b) {
+      final byRank = rank(a).compareTo(rank(b));
+      if (byRank != 0) return byRank;
+      final ams = _pingMs[configs[a].rawLink] ?? 0;
+      final bms = _pingMs[configs[b].rawLink] ?? 0;
+      return ams.compareTo(bms);
+    });
+    return order;
+  }
+
+  String? _pingLabel(V2rayConfig config) {
+    final key = config.rawLink;
+    if (_testing.contains(key)) return _t('در حال تست…', 'Testing…');
+    if (!_pingMs.containsKey(key)) return null;
+    final ms = _pingMs[key];
+    if (ms != null) return '${_t('پینگ', 'Ping')} $ms ms';
+    final reason = _pingError[key];
+    return reason == null
+        ? _t('ناموفق', 'Failed')
+        : '${_t('ناموفق', 'Failed')} ($reason)';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final state = ref.watch(v2rayProvider);
+    final controller = ref.read(v2rayProvider.notifier);
+    final configs = state.configs;
+    final anyTesting = _testing.isNotEmpty;
+
+    return SettingsGroup(
+      header: _t('کانفیگ‌ها', 'Configs'),
+      children: <Widget>[
+        SettingsRow(
+          title: _t('افزودن کانفیگ', 'Import config'),
+          subtitle: _t(
+            'vmess / vless / trojan یا اشتراک base64',
+            'vmess / vless / trojan or a base64 subscription',
+          ),
+          onTap: widget.onImport,
+        ),
+        if (configs.isNotEmpty) ...<Widget>[
+          SettingsRow(
+            title: _t('تست پینگ همه', 'Ping all'),
+            subtitle: _t(
+              'اتصال TCP به سرور هر کانفیگ؛ نتیجه فقط همین‌جا می‌ماند',
+              'TCP connect to each config server; results stay on '
+                  'this screen',
+            ),
+            value: anyTesting ? _t('در حال تست…', 'Testing…') : null,
+            trailing: anyTesting
+                ? const CupertinoActivityIndicator()
+                : Icon(
+                    CupertinoIcons.speedometer,
+                    size: 20,
+                    color: palette.primary,
+                  ),
+            onTap: anyTesting ? null : () => _pingAll(configs),
+          ),
+          SettingsRow(
+            title: _t('مرتب‌سازی سریع‌ترین اول', 'Sort fastest first'),
+            subtitle: _t(
+              'بر اساس پینگ؛ ناموفق‌ها آخر می‌روند',
+              'By ping; failures go last',
+            ),
+            trailing: AppSwitch(
+              value: _fastestFirst,
+              onChanged: (v) => setState(() => _fastestFirst = v),
+            ),
+          ),
+        ],
+        for (final i in _order(configs))
+          SettingsRow(
+            title: configs[i].name,
+            subtitle:
+                '${configs[i].protocol.name} · '
+                '${configs[i].server}:${configs[i].port}'
+                '${configs[i].security == 'none' ? '' : ' · ${configs[i].security}'}'
+                '${_pingLabel(configs[i]) == null ? '' : '\n${_pingLabel(configs[i])}'}',
+            value: i == state.selectedIndex
+                ? _t('انتخاب‌شده', 'Selected')
+                : null,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (_testing.contains(configs[i].rawLink))
+                  const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: CupertinoActivityIndicator(),
+                  )
+                else
+                  CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(36, 36),
+                    onPressed: () => _ping(configs[i]),
+                    child: Icon(
+                      CupertinoIcons.speedometer,
+                      size: 19,
+                      color: palette.primary,
+                    ),
+                  ),
+                CupertinoButton(
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(36, 36),
+                  onPressed: () => controller.remove(i),
+                  child: Icon(
+                    CupertinoIcons.trash,
+                    size: 18,
+                    color: palette.danger,
+                  ),
+                ),
+              ],
+            ),
+            onTap: () => controller.select(i),
+          ),
+        if (configs.isEmpty)
+          SettingsRow(
+            title: _t('کانفیگی نیست', 'No configs yet'),
+            subtitle: _t(
+              'اول یه لینک کانفیگ اضافه کن',
+              'Import a config link first',
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Prominent manual SNI + endpoint entry.
+///
+/// These values already existed in TunnelSettings (and deep in the
+/// advanced settings), but were hard to find. This section puts plain
+/// text fields at the top of the screen: empty SNI means the default
+/// www.cloudflare.com, an empty endpoint means automatic scanning.
+class _ManualSection extends ConsumerStatefulWidget {
+  const _ManualSection();
+
+  @override
+  ConsumerState<_ManualSection> createState() => _ManualSectionState();
+}
+
+class _ManualSectionState extends ConsumerState<_ManualSection> {
+  static const _sniPresets = <String>[
+    'www.cloudflare.com',
+    'consumer-masque.cloudflareclient.com',
+    'chatgpt.com',
+    'www.chess.com',
+  ];
+
+  late final TextEditingController _sni;
+  late final TextEditingController _endpoint;
+  late final TextEditingController _wgEndpoint;
+  late final TextEditingController _h2Endpoint;
+
+  // Last values known to be saved, so external changes (e.g. the SNI
+  // picker below) refresh the fields without clobbering unsaved typing.
+  late String _savedSni;
+  late String _savedEndpoint;
+  late String _savedWgEndpoint;
+  late String _savedH2Endpoint;
+
+  String? _sniError;
+  final Map<String, String?> _endpointErrors = <String, String?>{};
+  String? _notice;
+
+  @override
+  void initState() {
+    super.initState();
+    final tunnel = ref.read(tunnelSettingsProvider);
+    _savedSni = tunnel.masqueSni;
+    _savedEndpoint = tunnel.endpoint;
+    _savedWgEndpoint = tunnel.wgEndpoint;
+    _savedH2Endpoint = tunnel.h2Endpoint;
+    _sni = TextEditingController(text: _savedSni);
+    _endpoint = TextEditingController(text: _savedEndpoint);
+    _wgEndpoint = TextEditingController(text: _savedWgEndpoint);
+    _h2Endpoint = TextEditingController(text: _savedH2Endpoint);
+  }
+
+  @override
+  void dispose() {
+    _sni.dispose();
+    _endpoint.dispose();
+    _wgEndpoint.dispose();
+    _h2Endpoint.dispose();
+    super.dispose();
+  }
+
+  bool get _fa => Localizations.localeOf(context).languageCode == 'fa';
+
+  String _t(String faText, String enText) => _fa ? faText : enText;
+
+  Future<void> _saveSni(String raw) async {
+    final value = raw.trim();
+    if (value.isNotEmpty && !TunnelSettings.isServerName(value)) {
+      setState(() {
+        _sniError = _t(
+          'SNI معتبر نیست؛ فقط دامنه وارد کن، مثل chatgpt.com',
+          'Invalid SNI; enter a domain only, e.g. chatgpt.com',
+        );
+        _notice = null;
+      });
+      return;
+    }
+    await ref
+        .read(tunnelSettingsProvider.notifier)
+        .update((s) => s.copyWith(masqueSni: value));
+    await ref.read(v2rayProvider.notifier).setSniOverride(value);
+    if (!mounted) return;
+    setState(() {
+      _savedSni = value;
+      _sni.text = value;
+      _sniError = null;
+      _notice = _t(
+        'SNI ذخیره شد. بعد از قطع و وصل مجدد اعمال می‌شود.',
+        'SNI saved. It applies after reconnecting.',
+      );
+    });
+  }
+
+  String? _endpointError(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty || TunnelSettings.isValidEndpoint(trimmed)) {
+      return null;
+    }
+    return _t(
+      'endpoint معتبر نیست؛ به شکل IP:port وارد کن، مثل 162.159.198.1:443',
+      'Invalid endpoint; use IP:port, e.g. 162.159.198.1:443',
+    );
+  }
+
+  Future<void> _saveEndpoints() async {
+    final values = <String, String>{
+      'endpoint': _endpoint.text.trim(),
+      'wgEndpoint': _wgEndpoint.text.trim(),
+      'h2Endpoint': _h2Endpoint.text.trim(),
+    };
+    final errors = <String, String?>{
+      for (final entry in values.entries)
+        entry.key: _endpointError(entry.value),
+    };
+    if (errors.values.any((e) => e != null)) {
+      setState(() {
+        _endpointErrors
+          ..clear()
+          ..addAll(errors);
+        _notice = null;
+      });
+      return;
+    }
+    await ref
+        .read(tunnelSettingsProvider.notifier)
+        .update(
+          (s) => s.copyWith(
+            endpoint: values['endpoint'],
+            wgEndpoint: values['wgEndpoint'],
+            h2Endpoint: values['h2Endpoint'],
+          ),
+        );
+    if (!mounted) return;
+    setState(() {
+      _savedEndpoint = values['endpoint']!;
+      _savedWgEndpoint = values['wgEndpoint']!;
+      _savedH2Endpoint = values['h2Endpoint']!;
+      _endpointErrors.clear();
+      _notice = _t(
+        'endpointها ذخیره شدند. بعد از قطع و وصل مجدد اعمال می‌شوند.',
+        'Endpoints saved. They apply after reconnecting.',
+      );
+    });
+  }
+
+  Future<void> _clearEndpoint(String key) async {
+    final controller = switch (key) {
+      'wgEndpoint' => _wgEndpoint,
+      'h2Endpoint' => _h2Endpoint,
+      _ => _endpoint,
+    };
+    controller.clear();
+    await ref
+        .read(tunnelSettingsProvider.notifier)
+        .update(
+          (s) => switch (key) {
+            'wgEndpoint' => s.copyWith(wgEndpoint: ''),
+            'h2Endpoint' => s.copyWith(h2Endpoint: ''),
+            _ => s.copyWith(endpoint: ''),
+          },
+        );
+    if (!mounted) return;
+    setState(() {
+      switch (key) {
+        case 'wgEndpoint':
+          _savedWgEndpoint = '';
+        case 'h2Endpoint':
+          _savedH2Endpoint = '';
+        default:
+          _savedEndpoint = '';
+      }
+      _endpointErrors[key] = null;
+      _notice = _t(
+        'پاک شد؛ این endpoint خودکار اسکن می‌شود.',
+        'Cleared; this endpoint will be scanned automatically.',
+      );
+    });
+  }
+
+  Widget _field({
+    required String label,
+    required TextEditingController controller,
+    required String placeholder,
+    String? error,
+    VoidCallback? onClear,
+  }) {
+    final palette = context.palette;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(label, style: AppText.rowTitle(palette.label)),
+        const SizedBox(height: 6),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: CupertinoTextField(
+                controller: controller,
+                placeholder: placeholder,
+                textDirection: TextDirection.ltr,
+                textAlign: TextAlign.left,
+                autocorrect: false,
+                enableSuggestions: false,
+                keyboardType: TextInputType.url,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 11,
+                ),
+                style: AppText.rowTitle(palette.label),
+                placeholderStyle: AppText.rowTitle(palette.labelSecondary),
+                decoration: BoxDecoration(
+                  color: palette.canvas,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: error == null ? palette.separator : palette.danger,
+                  ),
+                ),
+                onChanged: (_) => setState(() => _notice = null),
+              ),
+            ),
+            if (onClear != null)
+              CupertinoButton(
+                padding: const EdgeInsetsDirectional.only(start: 8),
+                minimumSize: const Size(36, 36),
+                onPressed: onClear,
+                child: Icon(
+                  CupertinoIcons.clear_circled,
+                  size: 20,
+                  color: palette.labelSecondary,
+                ),
+              ),
+          ],
+        ),
+        if (error != null) ...<Widget>[
+          const SizedBox(height: 5),
+          Text(error, style: AppText.caption(palette.danger)),
+        ],
+      ],
+    );
+  }
+
+  Widget _saveButton(String label, VoidCallback onPressed) {
+    return CupertinoButton.filled(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      onPressed: onPressed,
+      child: Text(label),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+
+    ref.listen<TunnelSettings>(tunnelSettingsProvider, (previous, next) {
+      var changed = false;
+      if (next.masqueSni != _savedSni) {
+        _savedSni = next.masqueSni;
+        _sni.text = next.masqueSni;
+        changed = true;
+      }
+      if (next.endpoint != _savedEndpoint) {
+        _savedEndpoint = next.endpoint;
+        _endpoint.text = next.endpoint;
+        changed = true;
+      }
+      if (next.wgEndpoint != _savedWgEndpoint) {
+        _savedWgEndpoint = next.wgEndpoint;
+        _wgEndpoint.text = next.wgEndpoint;
+        changed = true;
+      }
+      if (next.h2Endpoint != _savedH2Endpoint) {
+        _savedH2Endpoint = next.h2Endpoint;
+        _h2Endpoint.text = next.h2Endpoint;
+        changed = true;
+      }
+      if (changed && mounted) setState(() {});
+    });
+
+    return SettingsGroup(
+      header: _t('تنظیم دستی SNI و endpoint', 'Manual SNI & endpoint'),
+      children: <Widget>[
+        Container(
+          color: palette.card,
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                _t(
+                  'SNI یا endpoint رو خودت وارد کن. خالی بذاری یعنی '
+                      'پیش‌فرض/خودکار. تغییرها بعد از قطع و وصل مجدد '
+                      'اعمال می‌شوند.',
+                  'Enter your own SNI or endpoint. Empty means '
+                      'default/automatic. Changes apply after reconnecting.',
+                ),
+                style: AppText.caption(palette.labelSecondary),
+              ),
+              const SizedBox(height: 16),
+              _field(
+                label: _t(
+                  'SNI دستی (خالی = www.cloudflare.com)',
+                  'Manual SNI (empty = www.cloudflare.com)',
+                ),
+                controller: _sni,
+                placeholder: 'chatgpt.com',
+                error: _sniError,
+                onClear: () => _saveSni(''),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  for (final preset in _sniPresets)
+                    GestureDetector(
+                      onTap: () => _saveSni(preset),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _sni.text.trim() == preset
+                              ? palette.primary.withValues(alpha: 0.18)
+                              : palette.canvas,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: _sni.text.trim() == preset
+                                ? palette.primary
+                                : palette.separator,
+                          ),
+                        ),
+                        child: Text(
+                          preset,
+                          textDirection: TextDirection.ltr,
+                          style: AppText.caption(
+                            _sni.text.trim() == preset
+                                ? palette.primary
+                                : palette.label,
+                          ).copyWith(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: <Widget>[
+                  _saveButton(
+                    _t('ذخیره SNI', 'Save SNI'),
+                    () => _saveSni(_sni.text),
+                  ),
+                  const SizedBox(width: 8),
+                  CupertinoButton(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    onPressed: () => _saveSni(''),
+                    child: Text(
+                      _t('پاک‌کردن', 'Clear'),
+                      style: TextStyle(color: palette.danger),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 22),
+              _field(
+                label: _t(
+                  'endpoint اصلی MASQUE H3 (خالی = اسکن خودکار)',
+                  'Main endpoint, MASQUE H3 (empty = auto scan)',
+                ),
+                controller: _endpoint,
+                placeholder: '162.159.198.1:443',
+                error: _endpointErrors['endpoint'],
+                onClear: () => _clearEndpoint('endpoint'),
+              ),
+              const SizedBox(height: 16),
+              _field(
+                label: _t(
+                  'endpoint وایرگارد WireGuard (خالی = خودکار)',
+                  'WireGuard endpoint (empty = automatic)',
+                ),
+                controller: _wgEndpoint,
+                placeholder: '162.159.192.1:2408',
+                error: _endpointErrors['wgEndpoint'],
+                onClear: () => _clearEndpoint('wgEndpoint'),
+              ),
+              const SizedBox(height: 16),
+              _field(
+                label: _t(
+                  'endpoint ماسک MASQUE H2 (خالی = خودکار)',
+                  'MASQUE H2 endpoint (empty = automatic)',
+                ),
+                controller: _h2Endpoint,
+                placeholder: '162.159.198.1:443',
+                error: _endpointErrors['h2Endpoint'],
+                onClear: () => _clearEndpoint('h2Endpoint'),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: <Widget>[
+                  _saveButton(
+                    _t('ذخیره endpointها', 'Save endpoints'),
+                    _saveEndpoints,
+                  ),
+                ],
+              ),
+              if (_notice != null) ...<Widget>[
+                const SizedBox(height: 12),
+                Text(
+                  _notice!,
+                  style: AppText.caption(palette.primary)
+                      .copyWith(fontWeight: FontWeight.w600),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

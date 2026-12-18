@@ -125,88 +125,105 @@ class HomeScreen extends ConsumerWidget {
               ),
             ),
             Expanded(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 420),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      Text(
-                        l10n.appName.toUpperCase(),
-                        textDirection: TextDirection.ltr,
-                        style: AppText.wordmark(palette.label),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        l10n.appTagline,
-                        textAlign: TextAlign.center,
-                        style: AppText.state(palette.primary),
-                      ),
-                      const SizedBox(height: 44),
-                      ConnectSwitch(
-                        stage: status.stage,
-                        onConnect: () => _connect(context, ref),
-                        onDisconnect: () =>
-                            ref.read(tunnelProvider.notifier).disconnect(),
-                      ),
-                      const SizedBox(height: 26),
-                      Text(
-                        _stateLabel(l10n, status.stage),
-                        style: AppText.state(
-                          status.stage == TunnelStage.failed
-                              ? palette.danger
-                              : palette.labelSecondary,
-                        ),
-                      ),
-                      if (showMode)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8),
-                          child: ModeBadge(
-                            mode: session.modeLabel,
-                            live: status.stage.isActive,
-                          ),
-                        ),
-                      if (failure != null)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(24, 6, 24, 0),
-                          child: Text(
-                            failure,
-                            textAlign: TextAlign.center,
-                            style: AppText.caption(palette.danger),
-                          ),
-                        ),
-                      const SizedBox(height: 10),
-                      SizedBox(
-                        height: 44,
-                        child: ConnectionDetail(
-                          status: status,
-                          geo: geo,
-                          warpExit: session.exitIsWarp,
-                        ),
-                      ),
-                      if (degraded)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 24,
-                            vertical: 6,
-                          ),
-                          child: Column(
-                            children: <Widget>[
-                              Text(
-                                l10n.tunnelDegraded,
-                                textAlign: TextAlign.center,
-                                style: AppText.caption(palette.danger),
+              child: LayoutBuilder(
+                builder: (context, constraints) => SingleChildScrollView(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: constraints.maxHeight,
+                    ),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 420),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: <Widget>[
+                            Text(
+                              l10n.appName.toUpperCase(),
+                              textDirection: TextDirection.ltr,
+                              style: AppText.wordmark(palette.label),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              l10n.appTagline,
+                              textAlign: TextAlign.center,
+                              style: AppText.state(palette.primary),
+                            ),
+                            const SizedBox(height: 36),
+                            ConnectSwitch(
+                              stage: status.stage,
+                              onConnect: () => _connect(context, ref),
+                              onDisconnect: () => ref
+                                  .read(tunnelProvider.notifier)
+                                  .disconnect(),
+                            ),
+                            const SizedBox(height: 20),
+                            Text(
+                              _stateLabel(l10n, status.stage),
+                              style: AppText.state(
+                                status.stage == TunnelStage.failed
+                                    ? palette.danger
+                                    : palette.labelSecondary,
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                l10n.tunnelDegradedHint,
-                                textAlign: TextAlign.center,
-                                style: AppText.caption(palette.labelSecondary),
+                            ),
+                            if (showMode)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: ModeBadge(
+                                  mode: session.modeLabel,
+                                  live: status.stage.isActive,
+                                ),
                               ),
-                            ],
-                          ),
+                            if (failure != null)
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  24,
+                                  6,
+                                  24,
+                                  0,
+                                ),
+                                child: Text(
+                                  failure,
+                                  textAlign: TextAlign.center,
+                                  style: AppText.caption(palette.danger),
+                                ),
+                              ),
+                            const SizedBox(height: 8),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 48),
+                              child: ConnectionDetail(
+                                status: status,
+                                geo: geo,
+                                warpExit: session.exitIsWarp,
+                              ),
+                            ),
+                            if (degraded)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 24,
+                                  vertical: 6,
+                                ),
+                                child: Column(
+                                  children: <Widget>[
+                                    Text(
+                                      l10n.tunnelDegraded,
+                                      textAlign: TextAlign.center,
+                                      style: AppText.caption(palette.danger),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      l10n.tunnelDegradedHint,
+                                      textAlign: TextAlign.center,
+                                      style: AppText.caption(
+                                        palette.labelSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
                         ),
-                    ],
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -362,9 +379,8 @@ class _WarpBadge extends StatelessWidget {
       child: Text(
         label,
         textDirection: TextDirection.ltr,
-        style: AppText.caption(
-          tone,
-        ).copyWith(fontSize: 10, fontWeight: FontWeight.w700),
+        style: AppText.caption(tone)
+            .copyWith(fontSize: 10, fontWeight: FontWeight.w700),
       ),
     );
   }

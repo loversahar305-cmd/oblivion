@@ -47,6 +47,60 @@ void main() {
     });
   });
 
+  group('utls fingerprint override', () {
+    const withFp =
+        'vless://11111111-2222-3333-4444-555555555555@example.com:443'
+        '?security=tls&sni=example.com&fp=chrome#F';
+    const noFp =
+        'vless://11111111-2222-3333-4444-555555555555@example.com:443'
+        '?security=tls&sni=example.com#F';
+
+    Map<String, Object?> utlsOf(Map<String, Object?> outbound) =>
+        (outbound['tls']! as Map<String, Object?>)['utls']!
+            as Map<String, Object?>;
+
+    test('options include the usual browsers', () {
+      expect(
+        utlsFingerprintOptions,
+        containsAll(<String>[
+          'chrome',
+          'firefox',
+          'safari',
+          'edge',
+          'ios',
+          'android',
+          'random',
+        ]),
+      );
+    });
+
+    test('override wins over the config fingerprint', () {
+      final outbound = V2rayConfig.parse(withFp)
+          .toSingBoxOutbound(fingerprintOverride: 'firefox');
+      expect(utlsOf(outbound)['enabled'], isTrue);
+      expect(utlsOf(outbound)['fingerprint'], 'firefox');
+    });
+
+    test('empty override keeps the config fingerprint', () {
+      final outbound = V2rayConfig.parse(withFp)
+          .toSingBoxOutbound(fingerprintOverride: '');
+      expect(utlsOf(outbound)['fingerprint'], 'chrome');
+    });
+
+    test('override adds utls when the config has none', () {
+      final config = V2rayConfig.parse(noFp);
+      expect(
+        (config.toSingBoxOutbound()['tls']! as Map<String, Object?>)
+            .containsKey('utls'),
+        isFalse,
+      );
+      final outbound = config.toSingBoxOutbound(fingerprintOverride: 'safari');
+      expect(utlsOf(outbound)['fingerprint'], 'safari');
+      expect(config.effectiveFingerprint(), isEmpty);
+      expect(config.effectiveFingerprint(fingerprintOverride: 'ios'), 'ios');
+    });
+  });
+
   group('vmess ws+tls link', () {
     test('parses and builds ws transport', () {
       final config = V2rayConfig.parse(

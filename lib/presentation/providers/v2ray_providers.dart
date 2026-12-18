@@ -13,6 +13,7 @@ class V2rayState {
     this.configs = const <V2rayConfig>[],
     this.selectedIndex = 0,
     this.sniOverride = '',
+    this.fingerprintOverride = '',
   });
 
   final List<V2rayConfig> configs;
@@ -20,6 +21,9 @@ class V2rayState {
 
   /// Empty means no spoofing: each config keeps its own SNI.
   final String sniOverride;
+
+  /// Empty means each config keeps its own uTLS fingerprint (`fp`).
+  final String fingerprintOverride;
 
   V2rayConfig? get selected {
     if (configs.isEmpty) return null;
@@ -31,11 +35,13 @@ class V2rayState {
     List<V2rayConfig>? configs,
     int? selectedIndex,
     String? sniOverride,
+    String? fingerprintOverride,
   }) {
     return V2rayState(
       configs: configs ?? this.configs,
       selectedIndex: selectedIndex ?? this.selectedIndex,
       sniOverride: sniOverride ?? this.sniOverride,
+      fingerprintOverride: fingerprintOverride ?? this.fingerprintOverride,
     );
   }
 }
@@ -50,6 +56,7 @@ class V2rayController extends StateNotifier<V2rayState> {
           ],
           selectedIndex: _store.readV2raySelected(),
           sniOverride: _store.readV2raySniOverride(),
+          fingerprintOverride: _store.readV2rayFingerprintOverride(),
         ),
       );
 
@@ -61,6 +68,7 @@ class V2rayController extends StateNotifier<V2rayState> {
     ]);
     await _store.writeV2raySelected(state.selectedIndex);
     await _store.writeV2raySniOverride(state.sniOverride);
+    await _store.writeV2rayFingerprintOverride(state.fingerprintOverride);
   }
 
   /// Imports every parseable link in [text] (one per line or a base64
@@ -96,6 +104,11 @@ class V2rayController extends StateNotifier<V2rayState> {
 
   Future<void> setSniOverride(String sni) async {
     state = state.copyWith(sniOverride: sni.trim());
+    await _persist();
+  }
+
+  Future<void> setFingerprintOverride(String fingerprint) async {
+    state = state.copyWith(fingerprintOverride: fingerprint.trim());
     await _persist();
   }
 }

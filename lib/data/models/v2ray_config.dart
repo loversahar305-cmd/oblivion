@@ -7,6 +7,18 @@ import 'dart:convert';
 /// launcher later. Nothing here opens a socket.
 enum V2rayProtocol { vmess, vless, trojan }
 
+/// uTLS fingerprints the user can force on V2Ray configs. Empty selection
+/// in the UI means "keep whatever the config link itself carries".
+const utlsFingerprintOptions = <String>[
+  'chrome',
+  'firefox',
+  'safari',
+  'edge',
+  'ios',
+  'android',
+  'random',
+];
+
 class V2rayConfig {
   const V2rayConfig({
     required this.protocol,
@@ -77,6 +89,13 @@ class V2rayConfig {
     return server;
   }
 
+  /// The uTLS fingerprint actually sent: explicit user override wins,
+  /// then the link's own `fp` parameter. Empty means no uTLS block.
+  String effectiveFingerprint({String? fingerprintOverride}) {
+    final chosen = fingerprintOverride?.trim() ?? '';
+    return chosen.isNotEmpty ? chosen : fingerprint;
+  }
+
   V2rayConfig withSni(String newSni) => V2rayConfig(
     protocol: protocol,
     name: name,
@@ -107,6 +126,7 @@ class V2rayConfig {
   Map<String, Object?> toSingBoxOutbound({
     String tag = 'proxy',
     String? sniOverride,
+    String? fingerprintOverride,
   }) {
     final outbound = <String, Object?>{
       'type': protocol.name,
@@ -131,10 +151,13 @@ class V2rayConfig {
         'server_name': effectiveSni(sniOverride: sniOverride),
         if (allowInsecure) 'insecure': true,
         if (alpn.isNotEmpty) 'alpn': alpn,
-        if (fingerprint.isNotEmpty)
+        if (effectiveFingerprint(fingerprintOverride: fingerprintOverride)
+            .isNotEmpty)
           'utls': <String, Object?>{
             'enabled': true,
-            'fingerprint': fingerprint,
+            'fingerprint': effectiveFingerprint(
+              fingerprintOverride: fingerprintOverride,
+            ),
           },
       };
       if (security == 'reality') {
