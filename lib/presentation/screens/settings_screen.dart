@@ -18,6 +18,7 @@ import '../widgets/settings_list.dart';
 import 'advanced_screen.dart';
 import 'psiphon_screen.dart';
 import 'split_tunnel_screen.dart';
+import 'v2ray_screen.dart';
 import 'zero_trust_screen.dart';
 
 String carrierTitle(L10n l10n, CarrierMode value, {required bool tor}) =>
@@ -709,6 +710,19 @@ class SettingsScreen extends ConsumerWidget {
                 SettingsGroup(
                   children: <Widget>[
                     SettingsRow(
+                      title: 'V2Ray & SNI',
+                      subtitle: 'vmess / vless / trojan · SNI spoofing',
+                      onTap: () => Navigator.of(context).push(
+                        CupertinoPageRoute<void>(
+                          builder: (_) => const V2rayScreen(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                SettingsGroup(
+                  children: <Widget>[
+                    SettingsRow(
                       title: l10n.coreTor,
                       subtitle: carrierDesc(l10n, settings.tor, tor: true),
                       value: carrierTitle(l10n, settings.tor, tor: true),
@@ -780,8 +794,7 @@ class SettingsScreen extends ConsumerWidget {
                           title: l10n.torBridgeLines,
                           description: l10n.torBridgeLinesDesc,
                           initial: settings.torBridgeLines,
-                          placeholder:
-                              'obfs4 1.2.3.4:443 FINGERPRINT cert=... iat-mode=0',
+                          placeholder: 'obfs4 1.2.3.4:443 FINGERPRINT cert=... iat-mode=0',
                           multiline: true,
                           cancelLabel: l10n.cancel,
                           saveLabel: l10n.save,

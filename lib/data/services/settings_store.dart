@@ -133,6 +133,9 @@ class SettingsStore {
   static const _kIntroSeen = 'app.introSeen';
   static const _kDevNoteSeen = 'app.devNoteSeen';
   static const _kPsiphonRegions = 'psiphon.regions';
+  static const _kV2rayLinks = 'v2ray.links';
+  static const _kV2raySelected = 'v2ray.selected';
+  static const _kV2raySniOverride = 'v2ray.sniOverride';
 
   Map<String, Object>? _stored;
 
@@ -443,5 +446,26 @@ class SettingsStore {
 
   Future<void> writeLocaleOverride(String code) async {
     await _prefs.setString(_kLocale, code);
+  }
+
+  /// Imported V2Ray share links, stored verbatim so they re-parse on launch.
+  List<String> readV2rayLinks() =>
+      _prefs.getStringList(_kV2rayLinks) ?? const <String>[];
+
+  Future<void> writeV2rayLinks(List<String> links) async {
+    await _prefs.setStringList(_kV2rayLinks, links);
+  }
+
+  int readV2raySelected() => _prefs.getInt(_kV2raySelected) ?? 0;
+
+  Future<void> writeV2raySelected(int index) async {
+    await _prefs.setInt(_kV2raySelected, index);
+  }
+
+  /// SNI-spoofing override shared by the V2Ray outbound and --masque-sni.
+  String readV2raySniOverride() => _prefs.getString(_kV2raySniOverride) ?? '';
+
+  Future<void> writeV2raySniOverride(String sni) async {
+    await _prefs.setString(_kV2raySniOverride, sni);
   }
 }

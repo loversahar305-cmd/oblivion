@@ -1,0 +1,323 @@
+import 'dart:convert';
+
+/// A user-imported V2Ray-family share link (vmess / vless / trojan).
+///
+/// Pure Dart on purpose: parsing and sing-box outbound generation must stay
+/// testable without Flutter, and the same model feeds the Android core
+/// launcher later. Nothing here opens a socket.
+enum V2rayProtocol { vmess, vless, trojan }
+
+class V2rayConfig {
+  const V2rayConfig({
+    required this.protocol,
+    required this.name,
+    required this.server,
+    required this.port,
+    required this.credential,
+    required this.rawLink,
+    this.alterId = 0,
+    this.encryption = '',
+    this.flow = '',
+    this.security = 'none',
+    this.sni = '',
+    this.fingerprint = '',
+    this.publicKey = '',
+    this.shortId = '',
+    this.spiderX = '',
+    this.network = 'tcp',
+    this.path = '',
+    this.host = '',
+    this.serviceName = '',
+    this.allowInsecure = false,
+    this.alpn = const <String>[],
+  });
+
+  final V2rayProtocol protocol;
+  final String name;
+  final String server;
+  final int port;
+
+  /// UUID for vmess/vless, password for trojan.
+  final String credential;
+  final String rawLink;
+  final int alterId;
+
+  /// vmess cipher (`scy`) or vless `encryption` (usually `none`).
+  final String encryption;
+
+  /// vless flow, e.g. `xtls-rprx-vision`.
+  final String flow;
+
+  /// `none`, `tls` or `reality`.
+  final String security;
+  final String sni;
+  final String fingerprint;
+
+  /// REALITY public key / short id / spiderX.
+  final String publicKey;
+  final String shortId;
+  final String spiderX;
+
+  /// Transport: tcp, ws, grpc, httpupgrade, xhttp, http.
+  final String network;
+  final String path;
+  final String host;
+  final String serviceName;
+  final bool allowInsecure;
+  final List<String> alpn;
+
+  bool get tlsEnabled => security == 'tls' || security == 'reality';
+
+  /// The SNI actually sent: explicit override (SNI spoofing) wins, then the
+  /// link's own SNI, then the host header, then the server itself.
+  String effectiveSni({String? sniOverride}) {
+    if (sniOverride != null && sniOverride.isNotEmpty) return sniOverride;
+    if (sni.isNotEmpty) return sni;
+    if (host.isNotEmpty) return host;
+    return server;
+  }
+
+  V2rayConfig withSni(String newSni) => V2rayConfig(
+    protocol: protocol,
+    name: name,
+    server: server,
+    port: port,
+    credential: credential,
+    rawLink: rawLink,
+    alterId: alterId,
+    encryption: encryption,
+    flow: flow,
+    security: security == 'none' ? 'tls' : security,
+    sni: newSni,
+    fingerprint: fingerprint,
+    publicKey: publicKey,
+    shortId: shortId,
+    spiderX: spiderX,
+    network: network,
+    path: path,
+    host: host,
+    serviceName: serviceName,
+    allowInsecure: allowInsecure,
+    alpn: alpn,
+  );
+
+  /// sing-box outbound object for this config. [sniOverride] is the
+  /// SNI-spoofing hook: it replaces only the TLS server_name, never the
+  /// dialed server address.
+  Map<String, Object?> toSingBoxOutbound({
+    String tag = 'proxy',
+    String? sniOverride,
+  }) {
+    final outbound = <String, Object?>{
+      'type': protocol.name,
+      'tag': tag,
+      'server': server,
+      'server_port': port,
+    };
+    switch (protocol) {
+      case V2rayProtocol.vmess:
+        outbound['uuid'] = credential;
+        outbound['security'] = encryption.isEmpty ? 'auto' : encryption;
+        outbound['alter_id'] = alterId;
+      case V2rayProtocol.vless:
+        outbound['uuid'] = credential;
+        if (flow.isNotEmpty) outbound['flow'] = flow;
+      case V2rayProtocol.trojan:
+        outbound['password'] = credential;
+    }
+    if (tlsEnabled || (sniOverride != null && sniOverride.isNotEmpty)) {
+      final tls = <String, Object?>{
+        'enabled': true,
+        'server_name': effectiveSni(sniOverride: sniOverride),
+        if (allowInsecure) 'insecure': true,
+        if (alpn.isNotEmpty) 'alpn': alpn,
+        if (fingerprint.isNotEmpty)
+          'utls': <String, Object?>{
+            'enabled': true,
+            'fingerprint': fingerprint,
+          },
+      };
+      if (security == 'reality') {
+        tls['reality'] = <String, Object?>{
+          'enabled': true,
+          'public_key': publicKey,
+          'short_id': shortId,
+        };
+      }
+      outbound['tls'] = tls;
+    }
+    final transport = _transport();
+    if (transport != null) outbound['transport'] = transport;
+    return outbound;
+  }
+
+  Map<String, Object?>? _transport() {
+    switch (network) {
+      case 'ws':
+        return <String, Object?>{
+          'type': 'ws',
+          if (path.isNotEmpty) 'path': path,
+          if (host.isNotEmpty) 'headers': <String, Object?>{'Host': host},
+        };
+      case 'grpc':
+        return <String, Object?>{
+          'type': 'grpc',
+          'service_name': serviceName.isNotEmpty ? serviceName : path,
+        };
+      case 'httpupgrade':
+        return <String, Object?>{
+          'type': 'httpupgrade',
+          if (host.isNotEmpty) 'host': host,
+          if (path.isNotEmpty) 'path': path,
+        };
+      case 'http':
+      case 'h2':
+        return <String, Object?>{
+          'type': 'http',
+          if (host.isNotEmpty) 'host': <String>[host],
+          if (path.isNotEmpty) 'path': path,
+        };
+      default:
+        return null;
+    }
+  }
+
+  static V2rayConfig parse(String link) {
+    final trimmed = link.trim();
+    if (trimmed.startsWith('vmess://')) return _parseVmess(trimmed);
+    if (trimmed.startsWith('vless://')) {
+      return _parseUri(trimmed, V2rayProtocol.vless);
+    }
+    if (trimmed.startsWith('trojan://')) {
+      return _parseUri(trimmed, V2rayProtocol.trojan);
+    }
+    throw FormatException('Unsupported share link scheme', link);
+  }
+
+  static V2rayConfig? tryParse(String link) {
+    try {
+      return parse(link);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// Parses a pasted blob: one link per line, or a base64 subscription body.
+  /// Unparseable lines are skipped, never fatal.
+  static List<V2rayConfig> parseMany(String text) {
+    var body = text.trim();
+    if (!body.contains('://')) {
+      final decoded = _tryBase64Decode(body);
+      if (decoded != null) body = decoded;
+    }
+    final configs = <V2rayConfig>[];
+    for (final line in body.split(RegExp(r'[\r\n]+'))) {
+      final config = tryParse(line);
+      if (config != null) configs.add(config);
+    }
+    return configs;
+  }
+
+  static String? _tryBase64Decode(String text) {
+    try {
+      final normalized = text.replaceAll(RegExp(r'\s'), '');
+      final padded = normalized.padRight(
+        normalized.length + (4 - normalized.length % 4) % 4,
+        '=',
+      );
+      return utf8.decode(base64.decode(padded));
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static V2rayConfig _parseVmess(String link) {
+    final payload = link.substring('vmess://'.length).trim();
+    final decoded = _tryBase64Decode(payload);
+    if (decoded == null) {
+      throw FormatException('vmess payload is not base64', link);
+    }
+    final Object? json;
+    try {
+      json = jsonDecode(decoded);
+    } on FormatException {
+      throw FormatException('vmess payload is not JSON', link);
+    }
+    if (json is! Map) throw FormatException('vmess payload is not an object');
+    final map = json.cast<String, Object?>();
+    String str(String key) => (map[key] ?? '').toString().trim();
+    final server = str('add');
+    final port = int.tryParse(str('port')) ?? 0;
+    final uuid = str('id');
+    if (server.isEmpty || port <= 0 || uuid.isEmpty) {
+      throw FormatException('vmess link misses server/port/id', link);
+    }
+    final tls = str('tls').toLowerCase();
+    return V2rayConfig(
+      protocol: V2rayProtocol.vmess,
+      name: str('ps').isEmpty ? server : str('ps'),
+      server: server,
+      port: port,
+      credential: uuid,
+      rawLink: link,
+      alterId: int.tryParse(str('aid')) ?? 0,
+      encryption: str('scy'),
+      security: tls == 'tls' ? 'tls' : 'none',
+      sni: str('sni'),
+      fingerprint: str('fp'),
+      network: str('net').isEmpty ? 'tcp' : str('net').toLowerCase(),
+      path: str('path'),
+      host: str('host'),
+      serviceName: str('path'),
+      alpn: str('alpn')
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList(),
+    );
+  }
+
+  static V2rayConfig _parseUri(String link, V2rayProtocol protocol) {
+    final uri = Uri.tryParse(link);
+    if (uri == null || uri.host.isEmpty || uri.userInfo.isEmpty) {
+      throw FormatException('Malformed ${protocol.name} link', link);
+    }
+    final q = uri.queryParameters;
+    String param(String key) => (q[key] ?? '').trim();
+    final security = param('security').toLowerCase();
+    final name = uri.fragment.isNotEmpty
+        ? Uri.decodeComponent(uri.fragment)
+        : uri.host;
+    return V2rayConfig(
+      protocol: protocol,
+      name: name,
+      server: uri.host,
+      port: uri.hasPort ? uri.port : 443,
+      credential: Uri.decodeComponent(uri.userInfo),
+      rawLink: link,
+      encryption: param('encryption'),
+      flow: param('flow'),
+      security: security.isEmpty
+          ? (protocol == V2rayProtocol.trojan ? 'tls' : 'none')
+          : security,
+      sni: param('sni'),
+      fingerprint: param('fp'),
+      publicKey: param('pbk'),
+      shortId: param('sid'),
+      spiderX: param('spx'),
+      network: param('type').isEmpty ? 'tcp' : param('type').toLowerCase(),
+      path: param('path'),
+      host: param('host'),
+      serviceName: param('serviceName'),
+      allowInsecure: param('allowInsecure') == '1' || param('insecure') == '1',
+      alpn: param('alpn')
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList(),
+    );
+  }
+
+  @override
+  String toString() => '${protocol.name}://$name@$server:$port';
+}
