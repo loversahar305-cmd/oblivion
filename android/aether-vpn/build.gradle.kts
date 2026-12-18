@@ -463,6 +463,9 @@ val singBoxAssets = mapOf(
 val fetchSingBoxCore by tasks.registering {
     group = "aether"
     description = "Downloads the pinned sing-box core for every Android ABI"
+    // All core tasks write into the same jniLibs tree; run after the
+    // others so their outputs never race.
+    mustRunAfter(buildAetherCore, buildPsiphonCore, buildTorTransports)
 
     val outputDir = file("src/main/jniLibs")
     outputs.dir(outputDir)
@@ -489,8 +492,32 @@ val fetchSingBoxCore by tasks.registering {
                 "v$singBoxVersion/$asset"
             val archive = File(staging, asset)
             logger.lifecycle("[sing-box] downloading $asset")
-            java.net.URI(url).toURL().openStream().use { input ->
-                archive.outputStream().use { output -> input.copyTo(output) }
+            var lastError: Exception? = null
+            for (attempt in 1..3) {
+                try {
+                    val connection = java.net.URI(url).toURL()
+                        .openConnection() as java.net.HttpURLConnection
+                    connection.instanceFollowRedirects = true
+                    connection.connectTimeout = 30_000
+                    connection.readTimeout = 120_000
+                    connection.setRequestProperty("User-Agent", "oblivion-build")
+                    connection.inputStream.use { input ->
+                        archive.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    lastError = null
+                    break
+                } catch (error: Exception) {
+                    lastError = error
+                    logger.lifecycle(
+                        "[sing-box] download attempt $attempt failed: ${error.message}",
+                    )
+                    if (attempt < 3) Thread.sleep(5_000L * attempt)
+                }
+            }
+            if (lastError != null) {
+                throw GradleException(
+                    "downloading $asset failed after 3 attempts: ${lastError.message}",
+                )
             }
 
             val digest = java.security.MessageDigest.getInstance("SHA-256")

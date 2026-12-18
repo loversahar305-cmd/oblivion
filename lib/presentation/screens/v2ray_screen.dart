@@ -1562,7 +1562,11 @@ class _SniManagerSectionState extends ConsumerState<_SniManagerSection> {
           value: _scanning ? _t('در حال اسکن…', 'Scanning…') : null,
           trailing: _scanning
               ? const CupertinoActivityIndicator()
-              : Icon(CupertinoIcons.radar, size: 20, color: palette.primary),
+              : Icon(
+                  CupertinoIcons.antenna_radiowaves_left_right,
+                  size: 20,
+                  color: palette.primary,
+                ),
           onTap: _scanning ? null : _scanAll,
         ),
         SettingsRow(

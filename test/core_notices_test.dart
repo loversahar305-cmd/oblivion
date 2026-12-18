@@ -39,6 +39,9 @@ class _Channel implements TunnelChannel {
   Future<void> connect(
     TunnelSettings settings, {
     String? psiphonServerEntries,
+    String? singBoxConfigJson,
+    String? singBoxLabel,
+    String? masqueIdentityToml,
   }) async {
     handedEntries.add(psiphonServerEntries);
   }
