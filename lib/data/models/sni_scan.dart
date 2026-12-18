@@ -36,6 +36,56 @@ const List<String> defaultSniCandidates = <String>[
   'www.gstatic.com',
 ];
 
+/// Built-in SNI list for the unified SNI manager: the Aether/MASQUE
+/// presets, CDN-fronting names that currently pass on Iranian carriers,
+/// and [defaultSniCandidates]. The manager merges these with the
+/// Psiphon CDN SNI names from settings and the user's own additions.
+const List<String> builtinSniPresets = <String>[
+  'www.cloudflare.com',
+  'consumer-masque.cloudflareclient.com',
+  'chatgpt.com',
+  'www.chess.com',
+  'speed.cloudflare.com',
+  'www.google.com',
+  'www.microsoft.com',
+  'www.apple.com',
+  'www.amazon.com',
+  'www.wikipedia.org',
+  'dl.google.com',
+  'fonts.googleapis.com',
+  'www.gstatic.com',
+];
+
+/// Cloudflare anycast address the fronting scanner handshakes against:
+/// it completes a TLS handshake for any SNI, so a reset/timeout means
+/// the SNI itself was filtered on the current network, which is exactly
+/// what the scan measures. The certificate is not checked (it only
+/// matches Cloudflare-fronted names); only handshake completion counts.
+const String cdnFrontingProbeIp = '104.16.0.1';
+const int cdnFrontingProbePort = 443;
+
+/// Splits a stored multi-line SNI list (the Psiphon CDN SNI setting is
+/// one domain per line) into clean lowercase domains.
+List<String> parseSniLines(String text) => <String>[
+  for (final line in text.split(RegExp(r'[\r\n,;]+')))
+    if (line.trim().isNotEmpty) line.trim().toLowerCase(),
+];
+
+/// One de-duplicated SNI list from every source, presets first so the
+/// order stays stable in the UI.
+List<String> mergeSniDomains({
+  List<String> presets = builtinSniPresets,
+  List<String> psiphon = const <String>[],
+  List<String> custom = const <String>[],
+}) {
+  final seen = <String>{};
+  return <String>[
+    for (final domain in <String>[...presets, ...psiphon, ...custom])
+      if (domain.trim().isNotEmpty && seen.add(domain.trim().toLowerCase()))
+        domain.trim().toLowerCase(),
+  ];
+}
+
 /// Reachable candidates first, fastest handshake first. Unreachable ones
 /// keep their input order at the end so the UI can still show them.
 List<SniProbeResult> rankSniResults(List<SniProbeResult> results) {

@@ -125,6 +125,9 @@ class TunnelChannel {
   Future<void> connect(
     TunnelSettings settings, {
     String? psiphonServerEntries,
+    String? singBoxConfigJson,
+    String? singBoxLabel,
+    String? masqueIdentityToml,
   }) async {
     if (!_usesNativeChannels) {
       final backend = await _desktopBackend();
@@ -133,12 +136,18 @@ class TunnelChannel {
         psiphonServerEntries: psiphonServerEntries,
       );
     }
+    final singBox = singBoxConfigJson != null && singBoxConfigJson.isNotEmpty;
     return _methods.invokeMethod<void>('connect', <String, dynamic>{
       'settings': <String, dynamic>{
         ...settings.toPlatformPayload(),
         'psiphonServerEntries': ?psiphonServerEntries,
+        'coreKind': singBox ? 'singbox' : 'aether',
+        if (singBox) 'singBoxConfig': singBoxConfigJson,
+        if (singBox && singBoxLabel != null) 'modeLabel': singBoxLabel,
+        if (masqueIdentityToml != null && masqueIdentityToml.isNotEmpty)
+          'masqueIdentityToml': masqueIdentityToml,
       },
-      'arguments': settings.toCoreArguments(),
+      'arguments': singBox ? const <String>[] : settings.toCoreArguments(),
     });
   }
 
@@ -193,6 +202,12 @@ class TunnelChannel {
     }
     if (!Platform.isAndroid) return null;
     return _methods.invokeMethod<String>('coreBinary');
+  }
+
+  Future<String> singBoxVersion() async {
+    if (!_usesNativeChannels || !Platform.isAndroid) return 'unavailable';
+    final version = await _methods.invokeMethod<String>('singBoxVersion');
+    return version ?? 'unknown';
   }
 
   Future<String> psiphonVersion() async {

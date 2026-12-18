@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/fake_gps.dart';
+import '../models/masque_config.dart';
 import '../models/tunnel_settings.dart';
 import 'psiphon_data.dart';
 
@@ -142,6 +143,11 @@ class SettingsStore {
   static const _kFakeGpsLatitude = 'fakeGps.latitude';
   static const _kFakeGpsLongitude = 'fakeGps.longitude';
   static const _kFakeGpsLabel = 'fakeGps.label';
+  static const _kSniCustom = 'sniManager.custom';
+  static const _kSniDisabled = 'sniManager.disabled';
+  static const _kSniActive = 'sniManager.active';
+  static const _kMasqueProfiles = 'masque.profiles';
+  static const _kMasqueSelected = 'masque.selected';
 
   Map<String, Object>? _stored;
 
@@ -508,5 +514,44 @@ class SettingsStore {
       await _prefs.setDouble(_kFakeGpsLongitude, coords.longitude);
       await _prefs.setString(_kFakeGpsLabel, coords.label);
     }
+  }
+
+  /// Unified SNI manager: user-added domains, the ones switched off
+  /// (everything else in the merged list is on), and the active SNI
+  /// shared by Aether (--masque-sni) and the V2Ray outbound.
+  List<String> readSniCustom() =>
+      _prefs.getStringList(_kSniCustom) ?? const <String>[];
+
+  List<String> readSniDisabled() =>
+      _prefs.getStringList(_kSniDisabled) ?? const <String>[];
+
+  String readSniActive() => _prefs.getString(_kSniActive) ?? '';
+
+  Future<void> writeSniManager({
+    required List<String> custom,
+    required List<String> disabled,
+    required String active,
+  }) async {
+    await _prefs.setStringList(_kSniCustom, custom);
+    await _prefs.setStringList(_kSniDisabled, disabled);
+    await _prefs.setString(_kSniActive, active);
+  }
+
+  /// User-added MASQUE profiles; selected index -1 means none active
+  /// (the core's own provisioned identity and settings are used).
+  List<MasqueProfile> readMasqueProfiles() =>
+      MasqueProfile.decodeList(_prefs.getString(_kMasqueProfiles) ?? '');
+
+  int readMasqueSelected() => _prefs.getInt(_kMasqueSelected) ?? -1;
+
+  Future<void> writeMasqueProfiles(
+    List<MasqueProfile> profiles,
+    int selected,
+  ) async {
+    await _prefs.setString(
+      _kMasqueProfiles,
+      MasqueProfile.encodeList(profiles),
+    );
+    await _prefs.setInt(_kMasqueSelected, selected);
   }
 }

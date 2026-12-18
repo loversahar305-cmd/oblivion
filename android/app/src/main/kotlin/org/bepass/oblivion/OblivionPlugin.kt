@@ -21,6 +21,7 @@ import io.flutter.plugin.common.MethodChannel
 import org.bepass.oblivion.vpn.AetherCore
 import org.bepass.oblivion.vpn.AetherVpnService
 import org.bepass.oblivion.vpn.PsiphonBinary
+import org.bepass.oblivion.vpn.SingBoxCore
 import org.bepass.oblivion.vpn.TunnelBus
 import org.bepass.oblivion.vpn.TunnelConfig
 import org.bepass.oblivion.vpn.TunnelSnapshot
@@ -131,6 +132,9 @@ class OblivionPlugin(
                 AetherCore(context, onLog = {}, onExit = { _, _ -> }).version()
             }
             "psiphonVersion" -> reply(result) { PsiphonBinary.version(context) }
+            "singBoxVersion" -> reply(result) {
+                SingBoxCore(context, onLog = {}, onExit = { _, _ -> }).version()
+            }
             "coreBinary" -> reply(result) {
                 AetherCore(context, onLog = {}, onExit = { _, _ -> }).binary().absolutePath
             }

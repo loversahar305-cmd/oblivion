@@ -45,7 +45,14 @@ data class TunnelConfig(
     val accessSecret: String,
     val gatewayProxy: Boolean,
     val coreArguments: List<String>,
+    val coreKind: String = CORE_AETHER,
+    val singBoxConfig: String = "",
+    val masqueIdentityToml: String = "",
 ) {
+    /** True when this session runs the sing-box core (a V2Ray config)
+     * instead of Aether. sing-box serves the same local SOCKS/HTTP
+     * ports, so validation and hev routing are shared. */
+    val usesSingBox: Boolean get() = coreKind == CORE_SINGBOX
     val bindHost: String get() = if (allowLan) "0.0.0.0" else "127.0.0.1"
 
     val httpProxyPort: Int get() = socksPort + 1
@@ -202,6 +209,8 @@ data class TunnelConfig(
     }
 
     companion object {
+        const val CORE_AETHER = "aether"
+        const val CORE_SINGBOX = "singbox"
         const val CARRIER_OFF = "off"
         const val CARRIER_CHAIN = "chain"
         const val CARRIER_REVERSE = "reverse"
@@ -226,9 +235,14 @@ data class TunnelConfig(
             fun bool(key: String, fallback: Boolean = false) = settings[key] as? Boolean ?: fallback
             fun int(key: String, fallback: Int) = (settings[key] as? Number)?.toInt() ?: fallback
 
+            val coreKind = str("coreKind", CORE_AETHER)
+            val singBox = coreKind == CORE_SINGBOX
+
             return TunnelConfig(
-                psiphon = str("psiphon", CARRIER_OFF),
-                tor = str("tor", CARRIER_OFF),
+                // A sing-box session carries nothing inside Aether, so the
+                // Psiphon/Tor carriers are off whatever the settings say.
+                psiphon = if (singBox) CARRIER_OFF else str("psiphon", CARRIER_OFF),
+                tor = if (singBox) CARRIER_OFF else str("tor", CARRIER_OFF),
                 psiphonCountry = str("psiphonCountry"),
                 psiphonMode = str("psiphonMode", "auto"),
                 psiphonCdnIps = str("psiphonCdnIps"),
@@ -271,6 +285,9 @@ data class TunnelConfig(
                 accessSecret = str("accessSecret"),
                 gatewayProxy = bool("gatewayProxy"),
                 coreArguments = arguments,
+                coreKind = coreKind,
+                singBoxConfig = str("singBoxConfig"),
+                masqueIdentityToml = str("masqueIdentityToml"),
             )
         }
     }

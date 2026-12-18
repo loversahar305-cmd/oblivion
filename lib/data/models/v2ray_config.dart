@@ -151,8 +151,9 @@ class V2rayConfig {
         'server_name': effectiveSni(sniOverride: sniOverride),
         if (allowInsecure) 'insecure': true,
         if (alpn.isNotEmpty) 'alpn': alpn,
-        if (effectiveFingerprint(fingerprintOverride: fingerprintOverride)
-            .isNotEmpty)
+        if (effectiveFingerprint(
+          fingerprintOverride: fingerprintOverride,
+        ).isNotEmpty)
           'utls': <String, Object?>{
             'enabled': true,
             'fingerprint': effectiveFingerprint(
@@ -173,6 +174,85 @@ class V2rayConfig {
     if (transport != null) outbound['transport'] = transport;
     return outbound;
   }
+
+  /// Full sing-box configuration that runs this config behind the same
+  /// local SOCKS/HTTP ports the Aether core uses, so the existing
+  /// hev-socks5-tunnel tun routing works unchanged: tun -> SOCKS
+  /// [socksPort] -> sing-box -> this config's server.
+  ///
+  /// DNS: the proxy server's own domain is resolved with the local
+  /// resolver ([domain_resolver] on the outbound); everything else goes
+  /// to a DNS-over-HTTPS server reached through the proxy, so lookups do
+  /// not leak to the local network. [dnsServer] must be an IP literal.
+  Map<String, Object?> toSingBoxConfig({
+    required int socksPort,
+    int? httpPort,
+    String? sniOverride,
+    String? fingerprintOverride,
+    String dnsServer = '1.1.1.1',
+  }) {
+    final outbound = toSingBoxOutbound(
+      sniOverride: sniOverride,
+      fingerprintOverride: fingerprintOverride,
+    );
+    outbound['domain_resolver'] = 'local';
+    return <String, Object?>{
+      'log': <String, Object?>{'level': 'warn', 'timestamp': false},
+      'dns': <String, Object?>{
+        'servers': <Map<String, Object?>>[
+          <String, Object?>{'type': 'local', 'tag': 'local'},
+          <String, Object?>{
+            'type': 'https',
+            'tag': 'remote',
+            'server': dnsServer,
+            'detour': 'proxy',
+          },
+        ],
+        'final': 'remote',
+        'strategy': 'prefer_ipv4',
+      },
+      'inbounds': <Map<String, Object?>>[
+        <String, Object?>{
+          'type': 'socks',
+          'tag': 'socks-in',
+          'listen': '127.0.0.1',
+          'listen_port': socksPort,
+        },
+        if (httpPort != null)
+          <String, Object?>{
+            'type': 'http',
+            'tag': 'http-in',
+            'listen': '127.0.0.1',
+            'listen_port': httpPort,
+          },
+      ],
+      'outbounds': <Map<String, Object?>>[
+        outbound,
+        <String, Object?>{'type': 'direct', 'tag': 'direct'},
+      ],
+      'route': <String, Object?>{
+        'final': 'proxy',
+        'default_domain_resolver': 'local',
+      },
+    };
+  }
+
+  /// [toSingBoxConfig] encoded as the JSON file the core is started with.
+  String singBoxConfigJson({
+    required int socksPort,
+    int? httpPort,
+    String? sniOverride,
+    String? fingerprintOverride,
+    String dnsServer = '1.1.1.1',
+  }) => jsonEncode(
+    toSingBoxConfig(
+      socksPort: socksPort,
+      httpPort: httpPort,
+      sniOverride: sniOverride,
+      fingerprintOverride: fingerprintOverride,
+      dnsServer: dnsServer,
+    ),
+  );
 
   Map<String, Object?>? _transport() {
     switch (network) {
@@ -292,11 +372,9 @@ class V2rayConfig {
       path: str('path'),
       host: str('host'),
       serviceName: str('path'),
-      alpn: str('alpn')
-          .split(',')
-          .map((e) => e.trim())
-          .where((e) => e.isNotEmpty)
-          .toList(),
+      alpn: str(
+        'alpn',
+      ).split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList(),
     );
   }
 
@@ -333,11 +411,9 @@ class V2rayConfig {
       host: param('host'),
       serviceName: param('serviceName'),
       allowInsecure: param('allowInsecure') == '1' || param('insecure') == '1',
-      alpn: param('alpn')
-          .split(',')
-          .map((e) => e.trim())
-          .where((e) => e.isNotEmpty)
-          .toList(),
+      alpn: param(
+        'alpn',
+      ).split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList(),
     );
   }
 

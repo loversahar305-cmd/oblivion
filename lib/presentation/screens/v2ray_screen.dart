@@ -6,23 +6,27 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../data/models/fake_gps.dart';
+import '../../data/models/masque_config.dart';
 import '../../data/models/sni_scan.dart';
 import '../../data/models/tunnel_settings.dart';
+import '../../data/models/tunnel_status.dart';
 import '../../data/models/v2ray_config.dart';
 import '../../data/services/fake_gps_channel.dart';
+import '../../data/services/sni_scanner.dart';
+import '../../data/services/tunnel_channel.dart';
 import '../providers/fake_gps_providers.dart';
+import '../providers/masque_providers.dart';
+import '../providers/sni_providers.dart';
 import '../providers/tunnel_providers.dart';
 import '../providers/v2ray_providers.dart';
 import '../widgets/pickers.dart';
 import '../widgets/screen_header.dart';
 import '../widgets/settings_list.dart';
 
-/// V2Ray config import + SNI-spoofing selection.
-///
-/// Imported configs are parsed and stored now; running them needs the
-/// sing-box core, which is not bundled yet, so this screen says so plainly
-/// instead of pretending to connect. The SNI choice already feeds the
-/// Aether core through --masque-sni.
+/// V2Ray configs (run by the bundled sing-box core), the unified SNI
+/// manager with its CDN-fronting scanner, manual MASQUE profiles, and
+/// the manual SNI/endpoint fields. The active SNI feeds Aether through
+/// --masque-sni, the V2Ray outbound, and Psiphon CDN fronting.
 class V2rayScreen extends ConsumerWidget {
   const V2rayScreen({super.key});
 
@@ -63,10 +67,10 @@ class V2rayScreen extends ConsumerWidget {
             context: context,
             title: t('کانفیگ V2Ray', 'V2Ray configs'),
             message: t(
-              '$added کانفیگ اضافه شد. هسته sing-box هنوز داخل برنامه '
-                  'نیست، پس فعلاً فقط ذخیره و انتخاب می‌شن.',
-              'Added $added config(s). The sing-box core is not bundled '
-                  'yet, so configs are stored and selectable for now.',
+              '$added کانفیگ اضافه شد. کانفیگ انتخابی رو از بخش '
+                  '«اتصال با کانفیگ» وصل کن.',
+              'Added $added config(s). Connect the selected one from '
+                  'the connect section.',
             ),
             dismissLabel: t('باشه', 'OK'),
           );
@@ -111,9 +115,9 @@ class V2rayScreen extends ConsumerWidget {
         title: t('فینگرپرینت TLS (uTLS)', 'TLS fingerprint (uTLS)'),
         message: t(
           'اثر انگشت TLS کانفیگ‌های V2Ray رو عوض می‌کنه تا شبیه مرورگر '
-              'واقعی دیده بشه. وقتی هسته sing-box وصل بشه اعمال می‌شه.',
+              'واقعی دیده بشه؛ موقع اتصال با sing-box اعمال می‌شه.',
           'Changes the TLS fingerprint of V2Ray configs so they look '
-              'like a real browser. Applies once the sing-box core connects.',
+              'like a real browser; applied when connecting via sing-box.',
         ),
         selected: state.fingerprintOverride,
         reportReselect: true,
@@ -174,10 +178,10 @@ class V2rayScreen extends ConsumerWidget {
                         'V2Ray TLS fingerprint (uTLS)',
                       ),
                       subtitle: t(
-                        'chrome / firefox / safari و…؛ با اتصال هسته '
+                        'chrome / firefox / safari و…؛ موقع اتصال با '
                             'sing-box روی کانفیگ اعمال می‌شود',
                         'chrome / firefox / safari…; applied to configs '
-                            'once the sing-box core connects',
+                            'when connecting via sing-box',
                       ),
                       value: state.fingerprintOverride.isEmpty
                           ? t('پیش‌فرض کانفیگ', 'Config default')
@@ -188,6 +192,9 @@ class V2rayScreen extends ConsumerWidget {
                 ),
                 const _FakeGpsSection(),
                 _ConfigsSection(onImport: importConfigs),
+                const _ConnectSection(),
+                const _SniManagerSection(),
+                const _MasqueSection(),
                 SettingsGroup(
                   header: t('SNI اسپوفینگ', 'SNI spoofing'),
                   children: <Widget>[
@@ -217,19 +224,7 @@ class V2rayScreen extends ConsumerWidget {
                       ),
                   ],
                 ),
-                SettingsGroup(
-                  children: <Widget>[
-                    SettingsRow(
-                      title: t('وضعیت هسته sing-box', 'sing-box core'),
-                      subtitle: t(
-                        'هنوز داخل برنامه نیست؛ کانفیگ‌ها ذخیره می‌شن و '
-                            'با اضافه‌شدن هسته قابل اتصال می‌شن.',
-                        'Not bundled yet; configs are stored and become '
-                            'connectable once the core ships.',
-                      ),
-                    ),
-                  ],
-                ),
+                const _SingBoxStatusSection(),
               ],
             ),
           ),
@@ -1248,4 +1243,669 @@ class _FakeGpsSectionState extends ConsumerState<_FakeGpsSection> {
       ],
     );
   }
+}
+
+/// Connect/disconnect the selected V2Ray config through sing-box.
+///
+/// One VPN at a time: starting this replaces a running Aether session
+/// and vice versa, which the subtitle says plainly. Status comes from
+/// the shared tunnel status, so a failure message from the core shows
+/// here in the user's language context.
+class _ConnectSection extends ConsumerWidget {
+  const _ConnectSection();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = context.palette;
+    final fa = Localizations.localeOf(context).languageCode == 'fa';
+    String t(String faText, String enText) => fa ? faText : enText;
+
+    final state = ref.watch(v2rayProvider);
+    final selected = state.selected;
+    final status = ref.watch(tunnelProvider);
+    final coreLabel = ref.watch(activeCoreLabelProvider);
+    final singBoxActive = coreLabel != null && coreLabel.startsWith('V2RAY');
+    final busy = status.stage.isBusy;
+    final active = status.stage.isActive || busy;
+
+    final String statusText;
+    if (selected == null) {
+      statusText = t(
+        'اول یه کانفیگ اضافه و انتخاب کن',
+        'Import and select a config first',
+      );
+    } else if (singBoxActive && status.stage == TunnelStage.connected) {
+      statusText = t(
+        'متصل با کانفیگ ${selected.name}',
+        'Connected with ${selected.name}',
+      );
+    } else if (singBoxActive && busy) {
+      statusText = t('در حال اتصال…', 'Connecting…');
+    } else if (status.stage == TunnelStage.failed && singBoxActive) {
+      statusText = status.message ?? t('اتصال ناموفق بود', 'Connection failed');
+    } else if (active) {
+      statusText = t(
+        'الان Aether وصله؛ اتصال با کانفیگ جاش رو می‌گیره',
+        'Aether is connected now; connecting a config replaces it',
+      );
+    } else {
+      statusText = t(
+        'کانفیگ انتخابی: ${selected.name} · ${selected.server}:${selected.port}',
+        'Selected: ${selected.name} · ${selected.server}:${selected.port}',
+      );
+    }
+
+    return SettingsGroup(
+      header: t('اتصال با کانفیگ (sing-box)', 'Connect with config (sing-box)'),
+      children: <Widget>[
+        SettingsRow(
+          title: singBoxActive && active
+              ? t('قطع اتصال کانفیگ', 'Disconnect config')
+              : t('اتصال با کانفیگ انتخاب‌شده', 'Connect selected config'),
+          subtitle: statusText,
+          value: busy && singBoxActive
+              ? t('در حال اتصال…', 'Connecting…')
+              : null,
+          trailing: busy
+              ? const CupertinoActivityIndicator()
+              : Icon(
+                  singBoxActive && active
+                      ? CupertinoIcons.stop_circle
+                      : CupertinoIcons.play_circle,
+                  size: 22,
+                  color: selected == null
+                      ? palette.labelSecondary
+                      : palette.primary,
+                ),
+          onTap: selected == null || busy
+              ? null
+              : () async {
+                  if (singBoxActive && active) {
+                    await ref.read(tunnelProvider.notifier).disconnect();
+                    return;
+                  }
+                  final granted = await ref
+                      .read(tunnelProvider.notifier)
+                      .connectSingBox(
+                        selected,
+                        sniOverride: state.sniOverride,
+                        fingerprintOverride: state.fingerprintOverride,
+                      );
+                  if (!granted && context.mounted) {
+                    await showNoticeDialog(
+                      context: context,
+                      title: t('اتصال با کانفیگ', 'Connect with config'),
+                      message: t(
+                        'مجوز VPN داده نشد؛ بدون اون اتصال ممکن نیست.',
+                        'VPN permission was not granted; connecting needs it.',
+                      ),
+                      dismissLabel: t('باشه', 'OK'),
+                    );
+                  }
+                },
+        ),
+      ],
+    );
+  }
+}
+
+/// sing-box core presence/version, straight from the native side.
+class _SingBoxStatusSection extends ConsumerStatefulWidget {
+  const _SingBoxStatusSection();
+
+  @override
+  ConsumerState<_SingBoxStatusSection> createState() =>
+      _SingBoxStatusSectionState();
+}
+
+class _SingBoxStatusSectionState extends ConsumerState<_SingBoxStatusSection> {
+  String? _version;
+
+  @override
+  void initState() {
+    super.initState();
+    TunnelChannel.instance.singBoxVersion().then((version) {
+      if (mounted) setState(() => _version = version);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fa = Localizations.localeOf(context).languageCode == 'fa';
+    String t(String faText, String enText) => fa ? faText : enText;
+    final version = _version;
+    return SettingsGroup(
+      children: <Widget>[
+        SettingsRow(
+          title: t('وضعیت هسته sing-box', 'sing-box core'),
+          subtitle: switch (version) {
+            null => t('در حال بررسی…', 'Checking…'),
+            'unavailable' => t(
+              'در این بیلد نیست؛ کانفیگ‌ها فقط ذخیره می‌شن.',
+              'Not in this build; configs are only stored.',
+            ),
+            _ => t(
+              'داخل برنامه هست و کانفیگ انتخابی رو وصل می‌کنه.',
+              'Bundled; connects the selected config.',
+            ),
+          },
+          value: version == null || version == 'unavailable' ? null : version,
+        ),
+      ],
+    );
+  }
+}
+
+/// Unified SNI manager + CDN-fronting scanner.
+///
+/// One list (presets + Psiphon CDN names + user additions), each entry
+/// switchable. The enabled set is written to the Psiphon CDN SNI
+/// setting, and tapping a row makes it the active SNI for Aether
+/// (--masque-sni) and the V2Ray outbound. "Scan all" TLS-handshakes
+/// every enabled SNI against a Cloudflare anycast address from the
+/// phone's current network and can promote the fastest healthy one.
+class _SniManagerSection extends ConsumerStatefulWidget {
+  const _SniManagerSection();
+
+  @override
+  ConsumerState<_SniManagerSection> createState() => _SniManagerSectionState();
+}
+
+class _SniManagerSectionState extends ConsumerState<_SniManagerSection> {
+  final Map<String, SniProbeResult> _results = <String, SniProbeResult>{};
+  bool _scanning = false;
+  String? _notice;
+
+  bool get _fa => Localizations.localeOf(context).languageCode == 'fa';
+
+  String _t(String faText, String enText) => _fa ? faText : enText;
+
+  Future<void> _syncPsiphon() async {
+    final manager = ref.read(sniManagerProvider);
+    final tunnel = ref.read(tunnelSettingsProvider);
+    final enabled = manager.enabledDomains(
+      psiphonSniText: tunnel.psiphonCdnSni,
+    );
+    await ref
+        .read(tunnelSettingsProvider.notifier)
+        .update((s) => s.copyWith(psiphonCdnSni: enabled.join('\n')));
+  }
+
+  Future<void> _setActive(String domain) async {
+    await ref.read(sniManagerProvider.notifier).setActive(domain);
+    await ref
+        .read(tunnelSettingsProvider.notifier)
+        .update((s) => s.copyWith(masqueSni: domain));
+    await ref.read(v2rayProvider.notifier).setSniOverride(domain);
+    if (!mounted) return;
+    setState(() {
+      _notice = _t(
+        'SNI فعال شد: $domain (Aether، کانفیگ V2Ray و سایفون). '
+            'بعد از قطع و وصل مجدد اعمال می‌شود.',
+        'Active SNI: $domain (Aether, V2Ray config and Psiphon). '
+            'Applies after reconnecting.',
+      );
+    });
+  }
+
+  Future<void> _scanAll() async {
+    if (_scanning) return;
+    final manager = ref.read(sniManagerProvider);
+    final tunnel = ref.read(tunnelSettingsProvider);
+    final enabled = manager.enabledDomains(
+      psiphonSniText: tunnel.psiphonCdnSni,
+    );
+    if (enabled.isEmpty) {
+      setState(() {
+        _notice = _t(
+          'هیچ SNI روشنی نیست؛ اول چندتا رو روشن کن.',
+          'No SNI is switched on; enable some first.',
+        );
+      });
+      return;
+    }
+    setState(() {
+      _scanning = true;
+      _notice = null;
+    });
+    final results = await const SniScanner().scanAll(enabled);
+    if (!mounted) return;
+    setState(() {
+      _scanning = false;
+      _results
+        ..clear()
+        ..addEntries(results.map((r) => MapEntry(r.domain, r)));
+    });
+    final best = bestSni(results);
+    if (best == null) {
+      setState(() {
+        _notice = _t(
+          'هیچ‌کدام روی این شبکه جواب نداد؛ نتیجه به اپراتور و شبکه '
+              'فعلی گوشی بستگی دارد.',
+          'None answered on this network; results depend on the '
+              'carrier and the phone\'s current network.',
+        );
+      });
+      return;
+    }
+    await _setActive(best);
+    if (!mounted) return;
+    final ms = _results[best]?.latencyMs;
+    setState(() {
+      _notice = _t(
+        'سریع‌ترین SNI سالم: $best${ms == null ? '' : ' · $ms ms'} و '
+            'فعال شد. اسکن از شبکه فعلی گوشی است.',
+        'Fastest healthy SNI: $best${ms == null ? '' : ' · $ms ms'}, '
+            'now active. Scanned from the phone\'s current network.',
+      );
+    });
+  }
+
+  Future<void> _addCustom() {
+    return showTextEditorSheet(
+      context: context,
+      title: _t('افزودن SNI', 'Add SNI'),
+      description: _t(
+        'دامنه رو وارد کن؛ به لیست اضافه و روشن می‌شه.',
+        'Enter a domain; it is added to the list and switched on.',
+      ),
+      initial: '',
+      placeholder: 'example.com',
+      cancelLabel: _t('لغو', 'Cancel'),
+      saveLabel: _t('افزودن', 'Add'),
+      validator: (value) => TunnelSettings.isServerName(value.trim())
+          ? null
+          : _t(
+              'SNI معتبر نیست؛ فقط دامنه وارد کن',
+              'Invalid SNI; enter a domain only',
+            ),
+      onSaved: (value) async {
+        await ref.read(sniManagerProvider.notifier).addCustom(value);
+        await _syncPsiphon();
+      },
+    );
+  }
+
+  String? _resultLabel(String domain) {
+    final result = _results[domain];
+    if (result == null) return null;
+    if (result.reachable) {
+      return _t('سالم · ${result.latencyMs} ms', 'OK · ${result.latencyMs} ms');
+    }
+    return _t('ناموفق (${result.error})', 'Failed (${result.error})');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final manager = ref.watch(sniManagerProvider);
+    final tunnel = ref.watch(tunnelSettingsProvider);
+    final domains = manager.domains(psiphonSniText: tunnel.psiphonCdnSni);
+    final active = manager.active.isNotEmpty
+        ? manager.active
+        : tunnel.masqueSni;
+
+    return SettingsGroup(
+      header: _t(
+        'مدیریت SNI و اسکنر CDN fronting',
+        'SNI manager & CDN fronting scanner',
+      ),
+      children: <Widget>[
+        SettingsRow(
+          title: _t('اسکن همه SNIهای روشن', 'Scan all enabled SNIs'),
+          subtitle: _t(
+            'هندشیک TLS با هر SNI روی CDN کلادفلر، از شبکه فعلی گوشی؛ '
+                'سریع‌ترین سالم خودکار فعال می‌شود',
+            'TLS handshake per SNI against the Cloudflare CDN from the '
+                'current network; the fastest healthy one becomes active',
+          ),
+          value: _scanning ? _t('در حال اسکن…', 'Scanning…') : null,
+          trailing: _scanning
+              ? const CupertinoActivityIndicator()
+              : Icon(CupertinoIcons.radar, size: 20, color: palette.primary),
+          onTap: _scanning ? null : _scanAll,
+        ),
+        SettingsRow(
+          title: _t('افزودن SNI دستی', 'Add custom SNI'),
+          subtitle: _t(
+            'دامنه خودت رو به همین لیست اضافه کن',
+            'Add your own domain to this list',
+          ),
+          onTap: _addCustom,
+        ),
+        for (final domain in domains)
+          SettingsRow(
+            title: domain,
+            subtitle: <String>[
+              if (domain == active)
+                _t('SNI فعال', 'Active SNI')
+              else
+                _t('برای فعال‌کردن بزن', 'Tap to make active'),
+              if (_resultLabel(domain) != null) _resultLabel(domain)!,
+            ].join(' · '),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (manager.custom.contains(domain))
+                  CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(36, 36),
+                    onPressed: () async {
+                      await ref
+                          .read(sniManagerProvider.notifier)
+                          .removeCustom(domain);
+                      await _syncPsiphon();
+                    },
+                    child: Icon(
+                      CupertinoIcons.trash,
+                      size: 18,
+                      color: palette.danger,
+                    ),
+                  ),
+                AppSwitch(
+                  value: manager.isEnabled(domain),
+                  onChanged: (v) async {
+                    await ref
+                        .read(sniManagerProvider.notifier)
+                        .setEnabled(domain, v);
+                    await _syncPsiphon();
+                  },
+                ),
+              ],
+            ),
+            onTap: () => _setActive(domain),
+          ),
+        if (_notice != null)
+          Container(
+            color: palette.card,
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+            child: Text(
+              _notice!,
+              style: AppText.caption(
+                palette.primary,
+              ).copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// User-added MASQUE profiles: name, endpoint, SNI, h2/h3 and an
+/// optional pasted aether-masque.toml identity. The active profile is
+/// applied when connecting with Aether from the home screen.
+class _MasqueSection extends ConsumerWidget {
+  const _MasqueSection();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = context.palette;
+    final fa = Localizations.localeOf(context).languageCode == 'fa';
+    String t(String faText, String enText) => fa ? faText : enText;
+    final state = ref.watch(masqueProvider);
+    final controller = ref.read(masqueProvider.notifier);
+
+    return SettingsGroup(
+      header: t('کانفیگ‌های MASQUE دستی', 'Manual MASQUE configs'),
+      children: <Widget>[
+        SettingsRow(
+          title: t('افزودن کانفیگ ماسک', 'Add MASQUE config'),
+          subtitle: t(
+            'اسم، endpoint، SNI، حالت h2/h3 و در صورت داشتن، متن '
+                'فایل هویت aether-masque.toml',
+            'Name, endpoint, SNI, h2/h3 and, if you have one, the '
+                'aether-masque.toml identity text',
+          ),
+          onTap: () => _showAddMasqueSheet(context, ref),
+        ),
+        SettingsRow(
+          title: t('بدون پروفایل (پیش‌فرض)', 'No profile (default)'),
+          subtitle: t(
+            'هویت و تنظیمات خود برنامه استفاده می‌شود',
+            'The app\'s own identity and settings are used',
+          ),
+          value: state.active == null ? t('فعال', 'Active') : null,
+          onTap: () => controller.select(-1),
+        ),
+        for (var i = 0; i < state.profiles.length; i++)
+          SettingsRow(
+            title: state.profiles[i].name,
+            subtitle: <String>[
+              state.profiles[i].usesHttp2 ? 'MASQUE H2' : 'MASQUE H3',
+              if (state.profiles[i].endpoint.isNotEmpty)
+                state.profiles[i].endpoint,
+              if (state.profiles[i].sni.isNotEmpty) state.profiles[i].sni,
+              if (state.profiles[i].hasIdentity)
+                t('با فایل هویت', 'with identity file'),
+            ].join(' · '),
+            value: i == state.selectedIndex ? t('فعال', 'Active') : null,
+            trailing: CupertinoButton(
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(36, 36),
+              onPressed: () => controller.remove(i),
+              child: Icon(
+                CupertinoIcons.trash,
+                size: 18,
+                color: palette.danger,
+              ),
+            ),
+            onTap: () => controller.select(i),
+          ),
+      ],
+    );
+  }
+}
+
+Future<void> _showAddMasqueSheet(BuildContext context, WidgetRef ref) async {
+  final palette = context.palette;
+  final fa = Localizations.localeOf(context).languageCode == 'fa';
+  String t(String faText, String enText) => fa ? faText : enText;
+
+  final name = TextEditingController();
+  final endpoint = TextEditingController();
+  final sni = TextEditingController();
+  final identity = TextEditingController();
+  var transport = 'h3';
+  String? error;
+
+  final saved = await showCupertinoModalPopup<bool>(
+    context: context,
+    builder: (sheetContext) => StatefulBuilder(
+      builder: (sheetContext, setSheetState) {
+        Widget field(
+          String label,
+          TextEditingController controller,
+          String placeholder, {
+          bool multiline = false,
+        }) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(label, style: AppText.caption(palette.labelSecondary)),
+              const SizedBox(height: 6),
+              CupertinoTextField(
+                controller: controller,
+                placeholder: placeholder,
+                maxLines: multiline ? 6 : 1,
+                textDirection: TextDirection.ltr,
+                style: AppText.rowTitle(palette.label),
+                decoration: BoxDecoration(
+                  color: palette.canvas,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: palette.separator),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+              ),
+            ],
+          );
+        }
+
+        return Container(
+          color: palette.card,
+          padding: EdgeInsets.fromLTRB(
+            16,
+            16,
+            16,
+            16 + MediaQuery.of(sheetContext).viewInsets.bottom,
+          ),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    t('افزودن کانفیگ ماسک', 'Add MASQUE config'),
+                    style: AppText.rowTitle(palette.label),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    t(
+                      'پروفایل فعال موقع اتصال Aether اعمال می‌شود. '
+                          'فایل هویت اختیاری است؛ خالی بماند هویت خود '
+                          'گوشی استفاده می‌شود. توجه: هویت پیست‌شده '
+                          'جای هویت فعلی گوشی را می‌گیرد.',
+                      'The active profile applies when connecting with '
+                          'Aether. The identity file is optional; empty '
+                          'keeps this phone\'s identity. Note: a pasted '
+                          'identity replaces the phone\'s current one.',
+                    ),
+                    style: AppText.caption(palette.labelSecondary),
+                  ),
+                  const SizedBox(height: 14),
+                  field(t('اسم', 'Name'), name, 'my-masque'),
+                  const SizedBox(height: 12),
+                  field(
+                    t(
+                      'endpoint (خالی = اسکن خودکار)',
+                      'Endpoint (empty = auto scan)',
+                    ),
+                    endpoint,
+                    '162.159.198.1:443',
+                  ),
+                  const SizedBox(height: 12),
+                  field(
+                    t('SNI (خالی = پیش‌فرض)', 'SNI (empty = default)'),
+                    sni,
+                    'chatgpt.com',
+                  ),
+                  const SizedBox(height: 12),
+                  CupertinoSlidingSegmentedControl<String>(
+                    groupValue: transport,
+                    children: const <String, Widget>{
+                      'h3': Text('MASQUE H3'),
+                      'h2': Text('MASQUE H2'),
+                    },
+                    onValueChanged: (value) {
+                      if (value != null) {
+                        setSheetState(() => transport = value);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  field(
+                    t(
+                      'متن فایل هویت aether-masque.toml (اختیاری)',
+                      'aether-masque.toml identity text (optional)',
+                    ),
+                    identity,
+                    'device_id = "…"',
+                    multiline: true,
+                  ),
+                  if (error != null) ...<Widget>[
+                    const SizedBox(height: 10),
+                    Text(error!, style: AppText.caption(palette.danger)),
+                  ],
+                  const SizedBox(height: 16),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: CupertinoButton(
+                          color: palette.primary,
+                          onPressed: () {
+                            final problem = _masqueFormProblem(
+                              name: name.text,
+                              endpoint: endpoint.text,
+                              sni: sni.text,
+                              identity: identity.text,
+                              t: t,
+                            );
+                            if (problem != null) {
+                              setSheetState(() => error = problem);
+                              return;
+                            }
+                            Navigator.of(sheetContext).pop(true);
+                          },
+                          child: Text(t('افزودن', 'Add')),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      CupertinoButton(
+                        onPressed: () => Navigator.of(sheetContext).pop(false),
+                        child: Text(t('لغو', 'Cancel')),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+
+  if (saved == true) {
+    await ref
+        .read(masqueProvider.notifier)
+        .add(
+          MasqueProfile(
+            name: name.text.trim(),
+            endpoint: endpoint.text.trim(),
+            sni: sni.text.trim(),
+            transport: transport,
+            identityToml: identity.text.trim(),
+          ),
+        );
+  }
+  name.dispose();
+  endpoint.dispose();
+  sni.dispose();
+  identity.dispose();
+}
+
+String? _masqueFormProblem({
+  required String name,
+  required String endpoint,
+  required String sni,
+  required String identity,
+  required String Function(String, String) t,
+}) {
+  if (name.trim().isEmpty) {
+    return t('اسم کانفیگ را وارد کن', 'Enter a name for the config');
+  }
+  if (endpoint.trim().isNotEmpty &&
+      !TunnelSettings.isValidEndpoint(endpoint.trim())) {
+    return t(
+      'endpoint معتبر نیست؛ به شکل IP:port وارد کن',
+      'Invalid endpoint; use IP:port',
+    );
+  }
+  if (sni.trim().isNotEmpty && !TunnelSettings.isServerName(sni.trim())) {
+    return t('SNI معتبر نیست؛ فقط دامنه وارد کن', 'Invalid SNI; domain only');
+  }
+  final problem = masqueIdentityProblem(identity);
+  if (problem != null) {
+    return t(
+      'فایل هویت معتبر نیست ($problem)؛ متن کامل aether-masque.toml '
+          'را پیست کن یا خالی بگذار',
+      'Invalid identity file ($problem); paste the full '
+          'aether-masque.toml text or leave it empty',
+    );
+  }
+  return null;
 }

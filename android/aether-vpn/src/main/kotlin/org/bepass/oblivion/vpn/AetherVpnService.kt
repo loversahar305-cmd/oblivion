@@ -26,6 +26,7 @@ class AetherVpnService : VpnService() {
 
     private var tunInterface: ParcelFileDescriptor? = null
     private var core: AetherCore? = null
+    private var singBoxCore: SingBoxCore? = null
     private var config: TunnelConfig? = null
 
     private var validator: ScheduledExecutorService? = null
@@ -94,7 +95,32 @@ class AetherVpnService : VpnService() {
         config = target
         connectedAtMillis = 0L
 
-        startAetherTunnel(target)
+        if (target.usesSingBox) {
+            startSingBoxTunnel(target)
+        } else {
+            startAetherTunnel(target)
+        }
+    }
+
+    private fun startSingBoxTunnel(target: TunnelConfig) {
+        val generation = session.incrementAndGet()
+        val runner = SingBoxCore(
+            context = applicationContext,
+            onLog = { line -> TunnelBus.log(line) },
+            onExit = { code, problem ->
+                if (session.get() == generation) {
+                    requestStop(
+                        TunnelStage.FAILED,
+                        problem ?: "sing-box core exited with code $code",
+                    )
+                }
+            },
+        )
+        singBoxCore = runner
+        runner.start(target.singBoxConfig)
+        if (!runner.isRunning) return
+
+        scheduleValidation(target, generation)
     }
 
     private fun startAetherTunnel(target: TunnelConfig) {
@@ -110,10 +136,33 @@ class AetherVpnService : VpnService() {
         )
         core = runner
         TunnelBus.bindCodeSink(runner::submitLine)
+        installMasqueIdentity(target)
         runner.start(target.coreArguments, coreEnvironment(target))
         if (!runner.isRunning) return
 
         scheduleValidation(target, generation)
+    }
+
+    /**
+     * A user-added MASQUE profile may carry its own identity
+     * (aether-masque.toml). Write it where the core already looks
+     * (AETHER_MASQUE_CONFIG) before launch; with no profile identity
+     * the core's own provisioned identity stays untouched.
+     */
+    private fun installMasqueIdentity(target: TunnelConfig) {
+        if (target.masqueIdentityToml.isBlank()) return
+        val workDir = File(filesDir, AETHER_WORK_DIR).apply { mkdirs() }
+        val identity = File(workDir, MASQUE_IDENTITY_NAME)
+        runCatching { identity.writeText(target.masqueIdentityToml) }
+            .onSuccess {
+                TunnelBus.log(CORE_AETHER, "[+] using the selected MASQUE profile identity")
+            }
+            .onFailure { error ->
+                TunnelBus.log(
+                    CORE_AETHER,
+                    "[-] could not install the MASQUE profile identity: ${error.message}",
+                )
+            }
     }
 
     private fun coreEnvironment(target: TunnelConfig): Map<String, String> {
@@ -215,7 +264,8 @@ class AetherVpnService : VpnService() {
         return environment
     }
 
-    private fun logSource(): String = CORE_AETHER
+    private fun logSource(): String =
+        if (config?.usesSingBox == true) CORE_SINGBOX else CORE_AETHER
 
     private fun psiphonBinary(): String? = PsiphonBinary.path(applicationContext)
 
@@ -229,14 +279,16 @@ class AetherVpnService : VpnService() {
         null
     }
 
-    private fun activeCoreIsRunning(): Boolean = core?.isRunning == true
+    private fun activeCoreIsRunning(): Boolean =
+        core?.isRunning == true || singBoxCore?.isRunning == true
 
     private fun scheduleValidation(target: TunnelConfig, generation: Int) {
         val scheduler = Executors.newSingleThreadScheduledExecutor()
         validator = scheduler
 
-        val alone = target.runsAlone
+        val alone = target.runsAlone || target.usesSingBox
         val budgetMs = when {
+            target.usesSingBox -> SINGBOX_VALIDATION_BUDGET_MS
             target.psiphonOnly -> PSIPHON_VALIDATION_BUDGET_MS
             target.torOnly -> TOR_VALIDATION_BUDGET_MS
             else -> validationBudgetMs(target.scanMode) +
@@ -494,6 +546,8 @@ class AetherVpnService : VpnService() {
         TunnelBus.bindCodeSink(null)
         core?.stop()
         core = null
+        singBoxCore?.stop()
+        singBoxCore = null
 
         tunInterface?.let { descriptor ->
             runCatching { descriptor.close() }
@@ -634,6 +688,10 @@ class AetherVpnService : VpnService() {
         private const val HEV_CONFIG_NAME = "hev-tunnel.yml"
         private const val HEV_LOG_NAME = "hev-tunnel.log"
         private const val CORE_AETHER = "aether"
+        private const val CORE_SINGBOX = "sing-box"
+        private const val AETHER_WORK_DIR = "aether"
+        private const val MASQUE_IDENTITY_NAME = "aether-masque.toml"
+        private const val SINGBOX_VALIDATION_BUDGET_MS = 60_000L
         private const val CORE_PSIPHON = "psiphon"
         private const val CORE_TOR = "tor"
         private const val PSIPHON_DATA_DIR = "psiphon"

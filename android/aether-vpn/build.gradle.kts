@@ -439,5 +439,101 @@ val buildAetherCore by tasks.registering {
 }
 
 
+// sing-box core for V2Ray configs: the official SagerNet Android release
+// binary per ABI, pinned by version and SHA-256, downloaded at build
+// time (never committed) and packaged as libsing-box.so so Android
+// extracts it next to libaether.so and lets the app execute it.
+val singBoxVersion = "1.14.10"
+val singBoxAssets = mapOf(
+    // abi -> (release asset arch, sha256 of the .tar.gz)
+    "arm64-v8a" to Pair(
+        "arm64",
+        "f0ba978bec169b8b1672c5c184915cf56de5f74507198c539866fe85048f0386",
+    ),
+    "armeabi-v7a" to Pair(
+        "arm",
+        "8803edac1d35141cc84b8c0b138195f03f0c38cb82215dd37d9554ee6507405d",
+    ),
+    "x86_64" to Pair(
+        "amd64",
+        "c5fad0696b9312513ecb9c1b123a361af08ad1412f2a5f222ce5d0052dec4b66",
+    ),
+)
+
+val fetchSingBoxCore by tasks.registering {
+    group = "aether"
+    description = "Downloads the pinned sing-box core for every Android ABI"
+
+    val outputDir = file("src/main/jniLibs")
+    outputs.dir(outputDir)
+    inputs.property("version", singBoxVersion)
+    inputs.property("abis", selectedAbis.keys.sorted().joinToString(","))
+
+    doLast {
+        for (abi in selectedAbis.keys) {
+            val (arch, expectedSha) = singBoxAssets[abi]
+                ?: throw GradleException("no sing-box asset is known for $abi")
+
+            val destDir = File(outputDir, abi).apply { mkdirs() }
+            val dest = File(destDir, "libsing-box.so")
+            val staging = File(layout.buildDirectory.get().asFile, "sing-box/$abi")
+            val marker = File(staging, "asset.sha256")
+            if (dest.isFile && marker.isFile && marker.readText().trim() == expectedSha) {
+                logger.lifecycle("[sing-box] $abi already fetched (v$singBoxVersion)")
+                continue
+            }
+            staging.mkdirs()
+
+            val asset = "sing-box-$singBoxVersion-android-$arch.tar.gz"
+            val url = "https://github.com/SagerNet/sing-box/releases/download/" +
+                "v$singBoxVersion/$asset"
+            val archive = File(staging, asset)
+            logger.lifecycle("[sing-box] downloading $asset")
+            java.net.URI(url).toURL().openStream().use { input ->
+                archive.outputStream().use { output -> input.copyTo(output) }
+            }
+
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            archive.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    digest.update(buffer, 0, read)
+                }
+            }
+            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+            if (actualSha != expectedSha) {
+                throw GradleException(
+                    "sing-box $asset checksum mismatch: expected $expectedSha, got $actualSha",
+                )
+            }
+
+            val (status, output) = runCommand(
+                listOf(
+                    "tar", "-xzf", archive.absolutePath,
+                    "-C", staging.absolutePath,
+                    "--strip-components=1",
+                ),
+                projectDir,
+            )
+            if (status != 0) {
+                throw GradleException("extracting $asset failed: $output")
+            }
+
+            val built = File(staging, "sing-box")
+            if (!built.isFile) {
+                throw GradleException("sing-box binary missing in $asset")
+            }
+            built.copyTo(dest, overwrite = true)
+            dest.setExecutable(true)
+            marker.writeText(expectedSha)
+            logger.lifecycle("[sing-box] $abi ready (v$singBoxVersion)")
+        }
+    }
+}
+
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }
-    .configureEach { dependsOn(buildAetherCore, buildPsiphonCore, buildTorTransports) }
+    .configureEach {
+        dependsOn(buildAetherCore, buildPsiphonCore, buildTorTransports, fetchSingBoxCore)
+    }

@@ -48,6 +48,9 @@ object TunnelBundle {
         putString("accessSecret", config.accessSecret)
         putBoolean("gatewayProxy", config.gatewayProxy)
         putStringArrayList("coreArguments", ArrayList(config.coreArguments))
+        putString("coreKind", config.coreKind)
+        putString("singBoxConfig", config.singBoxConfig)
+        putString("masqueIdentityToml", config.masqueIdentityToml)
     }
 
     fun decode(bundle: Bundle): TunnelConfig = TunnelConfig(
@@ -95,5 +98,8 @@ object TunnelBundle {
         accessSecret = bundle.getString("accessSecret", ""),
         gatewayProxy = bundle.getBoolean("gatewayProxy", false),
         coreArguments = bundle.getStringArrayList("coreArguments") ?: emptyList(),
+        coreKind = bundle.getString("coreKind", TunnelConfig.CORE_AETHER),
+        singBoxConfig = bundle.getString("singBoxConfig", ""),
+        masqueIdentityToml = bundle.getString("masqueIdentityToml", ""),
     )
 }

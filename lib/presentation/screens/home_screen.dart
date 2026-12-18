@@ -76,6 +76,7 @@ class HomeScreen extends ConsumerWidget {
     final status = ref.watch(tunnelProvider);
     final settings = ref.watch(tunnelSettingsProvider);
     final session = ref.watch(sessionSettingsProvider) ?? settings;
+    final coreLabel = ref.watch(activeCoreLabelProvider);
     final geo = ref.watch(geoProvider);
     final showMode =
         status.stage.isActive ||
@@ -169,7 +170,7 @@ class HomeScreen extends ConsumerWidget {
                               Padding(
                                 padding: const EdgeInsets.only(top: 8),
                                 child: ModeBadge(
-                                  mode: session.modeLabel,
+                                  mode: coreLabel ?? session.modeLabel,
                                   live: status.stage.isActive,
                                 ),
                               ),
@@ -193,7 +194,8 @@ class HomeScreen extends ConsumerWidget {
                               child: ConnectionDetail(
                                 status: status,
                                 geo: geo,
-                                warpExit: session.exitIsWarp,
+                                warpExit:
+                                    coreLabel == null && session.exitIsWarp,
                               ),
                             ),
                             if (degraded)
@@ -379,8 +381,9 @@ class _WarpBadge extends StatelessWidget {
       child: Text(
         label,
         textDirection: TextDirection.ltr,
-        style: AppText.caption(tone)
-            .copyWith(fontSize: 10, fontWeight: FontWeight.w700),
+        style: AppText.caption(
+          tone,
+        ).copyWith(fontSize: 10, fontWeight: FontWeight.w700),
       ),
     );
   }

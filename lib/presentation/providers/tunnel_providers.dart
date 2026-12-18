@@ -4,13 +4,21 @@ import 'dart:collection';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/models/geo_endpoint.dart';
+import '../../data/models/masque_config.dart';
 import '../../data/models/tunnel_settings.dart';
 import '../../data/models/tunnel_status.dart';
+import '../../data/models/v2ray_config.dart';
 import '../../data/services/geo_service.dart';
 import '../../data/services/psiphon_data.dart';
 import '../../data/services/settings_store.dart';
 import '../../data/services/tunnel_channel.dart';
 import 'app_providers.dart';
+import 'masque_providers.dart';
+
+/// Label of the running core when it is not plain Aether (e.g.
+/// "V2RAY · sing-box"), so the home screen badge tells the truth.
+/// Null means the regular Aether session label applies.
+final activeCoreLabelProvider = StateProvider<String?>((ref) => null);
 
 class TunnelSettingsController extends StateNotifier<TunnelSettings> {
   TunnelSettingsController(this._store) : super(_store.readTunnelSettings());
@@ -194,6 +202,7 @@ class TunnelController extends StateNotifier<TunnelStatus> {
     if (status.stage.isIdle) {
       _stopTicker();
       _ref.read(geoProvider.notifier).clearExit();
+      _ref.read(activeCoreLabelProvider.notifier).state = null;
       if (previous.stage.isActive || previous.stage.isBusy) {
         _ref.read(sessionSettingsProvider.notifier).state = null;
       }
@@ -213,7 +222,69 @@ class TunnelController extends StateNotifier<TunnelStatus> {
     _ticker = null;
   }
 
+  /// Applies an active user MASQUE profile over the tunnel settings:
+  /// protocol/transport/endpoint/SNI come from the profile, everything
+  /// else stays as configured.
+  TunnelSettings _withMasqueProfile(
+    TunnelSettings settings,
+    MasqueProfile profile,
+  ) {
+    return settings.copyWith(
+      protocol: CoreProtocol.masque,
+      transport: profile.usesHttp2
+          ? MasqueTransport.http2
+          : MasqueTransport.http3,
+      endpoint: profile.usesHttp2 ? settings.endpoint : profile.endpoint,
+      h2Endpoint: profile.usesHttp2 ? profile.endpoint : settings.h2Endpoint,
+      masqueSni: profile.sni.isNotEmpty ? profile.sni : settings.masqueSni,
+    );
+  }
+
   Future<bool> connect() async {
+    if (_connecting) return false;
+    _connecting = true;
+
+    try {
+      final profile = _ref.read(masqueProvider).active;
+      var settings = _ref.read(tunnelSettingsProvider);
+      if (profile != null) settings = _withMasqueProfile(settings, profile);
+
+      if (!settings.proxyOnly) {
+        final granted = await _channel.prepare();
+        if (!granted) return false;
+      }
+
+      _ref.read(sessionSettingsProvider.notifier).state = settings;
+      _ref.read(activeCoreLabelProvider.notifier).state = profile == null
+          ? null
+          : 'MASQUE ${profile.usesHttp2 ? 'H2' : 'H3'} · ${profile.name}';
+      _ref.read(echKeyMissingProvider.notifier).state = false;
+      state = state.copyWith(stage: TunnelStage.connecting, clearMessage: true);
+      final entries = settings.usesPsiphon && settings.psiphonBundledList
+          ? await _ref.read(psiphonDataProvider).serverEntries()
+          : null;
+      await _channel.connect(
+        settings,
+        psiphonServerEntries: entries,
+        masqueIdentityToml: profile?.identityToml,
+      );
+
+      unawaited(_channel.requestNotifications());
+      return true;
+    } finally {
+      _connecting = false;
+    }
+  }
+
+  /// Connects with a V2Ray config through the sing-box core. sing-box
+  /// serves the same local SOCKS/HTTP ports as Aether, so the tun
+  /// routing, split tunnel and DNS settings apply unchanged. Starting
+  /// this replaces any running Aether session (one VPN at a time).
+  Future<bool> connectSingBox(
+    V2rayConfig config, {
+    String sniOverride = '',
+    String fingerprintOverride = '',
+  }) async {
     if (_connecting) return false;
     _connecting = true;
 
@@ -225,16 +296,27 @@ class TunnelController extends StateNotifier<TunnelStatus> {
         if (!granted) return false;
       }
 
-      _ref.read(sessionSettingsProvider.notifier).state = settings;
-      _ref.read(echKeyMissingProvider.notifier).state = false;
-      state = state.copyWith(
-        stage: TunnelStage.connecting,
-        clearMessage: true,
+      final dns = settings.dnsPrimary.trim();
+      final configJson = config.singBoxConfigJson(
+        socksPort: settings.socksPort,
+        httpPort: settings.httpProxyPort,
+        sniOverride: sniOverride.isEmpty ? null : sniOverride,
+        fingerprintOverride: fingerprintOverride.isEmpty
+            ? null
+            : fingerprintOverride,
+        dnsServer: _isIpLiteral(dns) ? dns : '1.1.1.1',
       );
-      final entries = settings.usesPsiphon && settings.psiphonBundledList
-          ? await _ref.read(psiphonDataProvider).serverEntries()
-          : null;
-      await _channel.connect(settings, psiphonServerEntries: entries);
+
+      _ref.read(sessionSettingsProvider.notifier).state = settings;
+      _ref.read(activeCoreLabelProvider.notifier).state =
+          'V2RAY · ${config.name}';
+      _ref.read(echKeyMissingProvider.notifier).state = false;
+      state = state.copyWith(stage: TunnelStage.connecting, clearMessage: true);
+      await _channel.connect(
+        settings,
+        singBoxConfigJson: configJson,
+        singBoxLabel: 'V2RAY · ${config.name}',
+      );
 
       unawaited(_channel.requestNotifications());
       return true;
@@ -242,6 +324,10 @@ class TunnelController extends StateNotifier<TunnelStatus> {
       _connecting = false;
     }
   }
+
+  static bool _isIpLiteral(String value) =>
+      RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(value) ||
+      (value.contains(':') && RegExp(r'^[0-9a-fA-F:]+$').hasMatch(value));
 
   Future<void> disconnect() async {
     state = state.copyWith(
