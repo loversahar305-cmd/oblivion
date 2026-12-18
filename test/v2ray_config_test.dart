@@ -39,8 +39,9 @@ void main() {
     });
 
     test('sni override changes server_name only, not the dialed server', () {
-      final outbound = V2rayConfig.parse(link)
-          .toSingBoxOutbound(sniOverride: 'www.google.com');
+      final outbound = V2rayConfig.parse(
+        link,
+      ).toSingBoxOutbound(sniOverride: 'www.google.com');
       expect(outbound['server'], 'example.com');
       final tls = outbound['tls']! as Map<String, Object?>;
       expect(tls['server_name'], 'www.google.com');
@@ -75,15 +76,17 @@ void main() {
     });
 
     test('override wins over the config fingerprint', () {
-      final outbound = V2rayConfig.parse(withFp)
-          .toSingBoxOutbound(fingerprintOverride: 'firefox');
+      final outbound = V2rayConfig.parse(
+        withFp,
+      ).toSingBoxOutbound(fingerprintOverride: 'firefox');
       expect(utlsOf(outbound)['enabled'], isTrue);
       expect(utlsOf(outbound)['fingerprint'], 'firefox');
     });
 
     test('empty override keeps the config fingerprint', () {
-      final outbound = V2rayConfig.parse(withFp)
-          .toSingBoxOutbound(fingerprintOverride: '');
+      final outbound = V2rayConfig.parse(
+        withFp,
+      ).toSingBoxOutbound(fingerprintOverride: '');
       expect(utlsOf(outbound)['fingerprint'], 'chrome');
     });
 
@@ -98,6 +101,14 @@ void main() {
       expect(utlsOf(outbound)['fingerprint'], 'safari');
       expect(config.effectiveFingerprint(), isEmpty);
       expect(config.effectiveFingerprint(fingerprintOverride: 'ios'), 'ios');
+    });
+
+    test('xray-style fingerprints normalize to sing-box values', () {
+      expect(V2rayConfig.normalizeFingerprint('hellochrome_120'), 'chrome');
+      expect(V2rayConfig.normalizeFingerprint('hellofirefox_120'), 'firefox');
+      expect(V2rayConfig.normalizeFingerprint('helloios_17'), 'ios');
+      expect(V2rayConfig.normalizeFingerprint('unsafe'), isEmpty);
+      expect(V2rayConfig.normalizeFingerprint('somethingelse'), isEmpty);
     });
   });
 

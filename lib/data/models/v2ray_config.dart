@@ -89,11 +89,38 @@ class V2rayConfig {
     return server;
   }
 
+  /// Fingerprints sing-box accepts for `tls.utls.fingerprint`.
+  static const singBoxFingerprints = <String>{
+    'chrome',
+    'firefox',
+    'edge',
+    'safari',
+    '360',
+    'qq',
+    'ios',
+    'android',
+    'random',
+    'randomized',
+  };
+
+  /// Normalizes an Xray-style fingerprint (`hellochrome_120`,
+  /// `hellofirefox_120`, `helloios_17`, `unsafe`, ...) to a value
+  /// sing-box accepts. Unknown values become empty (no uTLS block)
+  /// instead of making the core exit with "unknown uTLS fingerprint".
+  static String normalizeFingerprint(String value) {
+    var v = value.trim().toLowerCase();
+    if (v.isEmpty) return '';
+    if (v.startsWith('hello')) v = v.substring(5);
+    v = v.replaceAll(RegExp(r'[_\-.].*$'), '');
+    if (v == 'unsafe' || v == 'none') return '';
+    return singBoxFingerprints.contains(v) ? v : '';
+  }
+
   /// The uTLS fingerprint actually sent: explicit user override wins,
   /// then the link's own `fp` parameter. Empty means no uTLS block.
   String effectiveFingerprint({String? fingerprintOverride}) {
     final chosen = fingerprintOverride?.trim() ?? '';
-    return chosen.isNotEmpty ? chosen : fingerprint;
+    return normalizeFingerprint(chosen.isNotEmpty ? chosen : fingerprint);
   }
 
   V2rayConfig withSni(String newSni) => V2rayConfig(
