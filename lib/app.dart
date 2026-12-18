@@ -8,6 +8,7 @@ import 'core/theme/app_theme.dart';
 import 'data/services/desktop_tunnel_backend.dart';
 import 'l10n/generated/app_localizations.dart';
 import 'presentation/providers/app_providers.dart';
+import 'presentation/providers/fake_gps_providers.dart';
 import 'presentation/providers/tunnel_providers.dart';
 import 'presentation/screens/home_screen.dart';
 import 'presentation/screens/splash_screen.dart';
@@ -53,6 +54,14 @@ class _Entry extends ConsumerStatefulWidget {
 }
 
 class _EntryState extends ConsumerState<_Entry> {
+  @override
+  void initState() {
+    super.initState();
+    // Creating the controller re-applies Fake GPS when its switch was
+    // left on; mock providers do not survive a process restart.
+    ref.read(fakeGpsProvider);
+  }
+
   bool _splashDone = false;
   bool _noteRaised = false;
   String? _trayLocale;

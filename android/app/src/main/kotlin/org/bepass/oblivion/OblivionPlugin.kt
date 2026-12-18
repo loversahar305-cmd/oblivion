@@ -46,6 +46,7 @@ class OblivionPlugin(
 
     private var pendingPermission: MethodChannel.Result? = null
     private var pendingNotifications: MethodChannel.Result? = null
+    private var pendingLocation: MethodChannel.Result? = null
 
     private val statusListener: (TunnelSnapshot) -> Unit = { snapshot ->
         main.post { statusSink?.success(snapshot.toMap()) }
@@ -96,6 +97,8 @@ class OblivionPlugin(
         pendingPermission = null
         pendingNotifications?.let { runCatching { it.success(false) } }
         pendingNotifications = null
+        pendingLocation?.let { runCatching { it.success(false) } }
+        pendingLocation = null
 
         worker.shutdown()
         icons.evictAll()
@@ -115,6 +118,13 @@ class OblivionPlugin(
                 result.success(TunnelBus.submitCode(code))
             }
             "requestNotifications" -> handleNotificationPermission(result)
+            "fakeGpsStart" -> handleFakeGpsStart(call, result)
+            "fakeGpsStop" -> {
+                MockLocationManager.stop()
+                result.success(fakeGpsReply(null))
+            }
+            "fakeGpsStatus" -> result.success(fakeGpsReply(null))
+            "requestLocationPermission" -> handleLocationPermission(result)
             "readLogs" -> reply(result) { TunnelBus.readLogs(context) }
             "clearLogs" -> reply(result) { TunnelBus.clearLogs(context); null }
             "coreVersion" -> reply(result) {
@@ -171,13 +181,78 @@ class OblivionPlugin(
         requestCode: Int,
         grantResults: IntArray,
     ): Boolean {
-        if (requestCode != REQUEST_NOTIFICATIONS) return false
-        val result = pendingNotifications ?: return true
-        pendingNotifications = null
         val granted = grantResults.isNotEmpty() &&
             grantResults[0] == PackageManager.PERMISSION_GRANTED
-        result.success(granted)
-        return true
+        return when (requestCode) {
+            REQUEST_NOTIFICATIONS -> {
+                val result = pendingNotifications ?: return true
+                pendingNotifications = null
+                result.success(granted)
+                true
+            }
+            REQUEST_LOCATION -> {
+                val result = pendingLocation ?: return true
+                pendingLocation = null
+                result.success(granted)
+                true
+            }
+            else -> false
+        }
+    }
+
+    private fun fakeGpsReply(error: String?): Map<String, Any?> = mapOf(
+        "running" to MockLocationManager.running,
+        "error" to when {
+            error == null -> null
+            error == "not_selected" -> "not_selected"
+            error == "no_permission" -> "no_permission"
+            else -> "error"
+        },
+        "message" to error?.removePrefix("error:"),
+    )
+
+    private fun handleFakeGpsStart(call: MethodCall, result: MethodChannel.Result) {
+        val latitude = call.argument<Double>("latitude")
+        val longitude = call.argument<Double>("longitude")
+        if (latitude == null || longitude == null ||
+            latitude !in -90.0..90.0 || longitude !in -180.0..180.0
+        ) {
+            result.success(fakeGpsReply("error:invalid coordinates"))
+            return
+        }
+        val granted = context.checkSelfPermission(LOCATION_PERMISSION) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            result.success(fakeGpsReply("no_permission"))
+            return
+        }
+        val error = MockLocationManager.start(context, latitude, longitude)
+        result.success(fakeGpsReply(error))
+    }
+
+    private fun handleLocationPermission(result: MethodChannel.Result) {
+        val granted = context.checkSelfPermission(LOCATION_PERMISSION) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            result.success(true)
+            return
+        }
+
+        pendingLocation?.let { stale ->
+            pendingLocation = null
+            runCatching { stale.success(false) }
+        }
+
+        pendingLocation = result
+        runCatching {
+            activity.requestPermissions(
+                arrayOf(LOCATION_PERMISSION),
+                REQUEST_LOCATION,
+            )
+        }.onFailure {
+            pendingLocation = null
+            result.success(false)
+        }
     }
 
     private fun handlePrepare(result: MethodChannel.Result) {
@@ -322,8 +397,11 @@ class OblivionPlugin(
 
         private const val REQUEST_VPN_PERMISSION = 9001
         private const val REQUEST_NOTIFICATIONS = 9002
+        private const val REQUEST_LOCATION = 9003
         private const val NOTIFICATION_PERMISSION =
             "android.permission.POST_NOTIFICATIONS"
+        private const val LOCATION_PERMISSION =
+            "android.permission.ACCESS_FINE_LOCATION"
         private const val ICON_SIZE_PX = 96
         private const val ICON_CACHE_BYTES = 3 * 1024 * 1024
         private val LAUNCHER_CATEGORIES = listOf(

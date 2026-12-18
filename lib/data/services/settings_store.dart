@@ -4,6 +4,7 @@ import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/fake_gps.dart';
 import '../models/tunnel_settings.dart';
 import 'psiphon_data.dart';
 
@@ -137,6 +138,10 @@ class SettingsStore {
   static const _kV2raySelected = 'v2ray.selected';
   static const _kV2raySniOverride = 'v2ray.sniOverride';
   static const _kV2rayFingerprint = 'v2ray.fingerprintOverride';
+  static const _kFakeGpsEnabled = 'fakeGps.enabled';
+  static const _kFakeGpsLatitude = 'fakeGps.latitude';
+  static const _kFakeGpsLongitude = 'fakeGps.longitude';
+  static const _kFakeGpsLabel = 'fakeGps.label';
 
   Map<String, Object>? _stored;
 
@@ -476,5 +481,32 @@ class SettingsStore {
 
   Future<void> writeV2rayFingerprintOverride(String fingerprint) async {
     await _prefs.setString(_kV2rayFingerprint, fingerprint);
+  }
+
+  /// Fake GPS (mock location) switch and coordinates.
+  bool readFakeGpsEnabled() => _prefs.getBool(_kFakeGpsEnabled) ?? false;
+
+  FakeGpsCoords? readFakeGpsCoords() {
+    final latitude = _prefs.getDouble(_kFakeGpsLatitude);
+    final longitude = _prefs.getDouble(_kFakeGpsLongitude);
+    if (latitude == null || longitude == null) return null;
+    final coords = FakeGpsCoords(
+      latitude,
+      longitude,
+      label: _prefs.getString(_kFakeGpsLabel) ?? '',
+    );
+    return coords.isValid ? coords : null;
+  }
+
+  Future<void> writeFakeGps({
+    required bool enabled,
+    FakeGpsCoords? coords,
+  }) async {
+    await _prefs.setBool(_kFakeGpsEnabled, enabled);
+    if (coords != null) {
+      await _prefs.setDouble(_kFakeGpsLatitude, coords.latitude);
+      await _prefs.setDouble(_kFakeGpsLongitude, coords.longitude);
+      await _prefs.setString(_kFakeGpsLabel, coords.label);
+    }
   }
 }
